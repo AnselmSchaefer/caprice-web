@@ -617,8 +617,8 @@ mod browser {
             addEventListener("keydown", e => {
                 if (!(e.ctrlKey || e.metaKey)) return;
                 const key = e.key.toLowerCase();
-                // Ctrl+Shift+R still reloads; Caprice has no use for it.
-                if (ours.has(key) || (key === "r" && !e.shiftKey)) e.preventDefault();
+                // Ctrl+Shift+R still reloads; Caprice has no use for it. Ctrl+Alt+1/2 set headings.
+                if (ours.has(key) || (key === "r" && !e.shiftKey) || (e.altKey && (key === "1" || key === "2"))) e.preventDefault();
             }, { capture: true });
         }
         // What a paste brings besides its plain text (`pasted_html`): the formatted text of Word,

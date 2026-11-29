@@ -26,7 +26,7 @@ use zip::write::SimpleFileOptions;
 use crate::contents::Entry;
 use eframe::egui;
 
-use crate::model::{Align, Band, BandLook, CHAPTER_TITLE_SCALE, Doc, IMAGE_CHAR, ListKind, Note, PAGE_BREAK, PAGE_FIELD, ParaAttrs, Style, is_terminator};
+use crate::model::{Align, Band, BandLook, CHAPTER_TITLE_SCALE, Doc, IMAGE_CHAR, ListKind, MAX_LIST_INDENT, Note, PAGE_BREAK, PAGE_FIELD, ParaAttrs, ParaKind, Style, is_terminator};
 use crate::numbers::{Counting, Figures, Numbering};
 
 const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -73,6 +73,10 @@ fn twips(points: f32) -> i32 {
 }
 
 fn run_props(st: &Style) -> String {
+    run_props_with(st, false)
+}
+
+fn run_props_with(st: &Style, strike: bool) -> String {
     let font = esc(office_font(&st.font));
     let half_points = (st.size * 2.0).round().max(2.0) as i32;
     let mut s = format!("<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\" w:cs=\"{font}\"/>");
@@ -81,6 +85,9 @@ fn run_props(st: &Style) -> String {
     }
     if st.italic {
         s.push_str("<w:i/><w:iCs/>");
+    }
+    if strike {
+        s.push_str("<w:strike/>");
     }
     if let Some([r, g, b]) = st.color {
         let _ = write!(s, "<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>");
@@ -268,6 +275,9 @@ fn band_xml(band: &Band, top: bool, even: bool, font: &str, setup: &crate::model
 
 /// Builds `<w:body>` content. A paragraph's properties are only known at its end, so its runs are
 /// collected first.
+const CHECK_NUM_ID: u32 = 100_001;
+const CHECKED_NUM_ID: u32 = 100_002;
+
 struct Body {
     /// Finished paragraphs.
     xml: String,
@@ -280,14 +290,19 @@ struct Body {
     at_page_start: bool,
     /// A hard page break came just before.
     page_break_before: bool,
-    last_list: ListKind,
+    /// Active numbered list's numId (kept across nested sub-lists; cleared when leaving the list).
+    active_numbered: Option<u32>,
     /// How many separate numbered lists there have been (each restarts at 1).
     numbered_lists: u32,
+    has_check: bool,
+    has_checked: bool,
     /// Pictures: id -> (width, height) in EMU (1 pt = 12700 EMU), and the ids used.
     pics: std::collections::HashMap<u32, (i64, i64, String)>,
     used_pics: Vec<u32>,
-    /// Is the open paragraph a chapter title (whose text is drawn larger and bold)?
-    title: bool,
+    /// Structural kind of the open paragraph (headings are drawn larger and bold).
+    kind: ParaKind,
+    /// Whether the open paragraph is a checked checklist item (drawn struck through).
+    checked: bool,
     /// Where the properties of the last paragraph written end in `xml`: a section ends there.
     last_ppr_end: Option<usize>,
 }
@@ -301,18 +316,25 @@ impl Body {
             has_content: false,
             at_page_start: true,
             page_break_before: false,
-            last_list: ListKind::None,
+            active_numbered: None,
             numbered_lists: 0,
+            has_check: false,
+            has_checked: false,
             pics: Default::default(),
             used_pics: Vec::new(),
-            title: false,
+            kind: ParaKind::Body,
+            checked: false,
             last_ppr_end: None,
         }
     }
 
     /// How text of style `st` looks in the open paragraph.
     fn shown(&self, st: &Style) -> Style {
-        if self.title { Style { size: st.size * CHAPTER_TITLE_SCALE, bold: true, ..st.clone() } } else { st.clone() }
+        if self.kind.is_bold() {
+            Style { size: st.size * self.kind.scale(), bold: true, ..st.clone() }
+        } else {
+            st.clone()
+        }
     }
 
     /// Properties that only the first paragraph after a page break gets.
@@ -397,7 +419,7 @@ impl Body {
             let _ = write!(
                 self.para,
                 "<w:r><w:rPr>{}</w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                run_props(&self.shown(&st)),
+                run_props_with(&self.shown(&st), self.checked),
                 esc(&text)
             );
             self.has_content = true;
@@ -484,27 +506,56 @@ impl Body {
 
     fn emit(&mut self, attrs: ParaAttrs, term: &Style) {
         let mut ppr = String::new();
-        if attrs.is_chapter_title() {
-            ppr.push_str("<w:pStyle w:val=\"Heading1\"/>");
+        match attrs.kind {
+            ParaKind::ChapterTitle => ppr.push_str("<w:pStyle w:val=\"Heading1\"/>"),
+            ParaKind::Heading => ppr.push_str("<w:pStyle w:val=\"Heading2\"/>"),
+            ParaKind::Subheading => ppr.push_str("<w:pStyle w:val=\"Heading3\"/>"),
+            ParaKind::Body => {}
         }
         if self.page_break_before {
             ppr.push_str("<w:pageBreakBefore/>");
         }
+        let ilvl = attrs.indent.min(MAX_LIST_INDENT);
         match attrs.list {
-            ListKind::None => {}
+            ListKind::None => self.active_numbered = None,
             kind => {
-                if kind == ListKind::Numbered && self.last_list != ListKind::Numbered {
-                    self.numbered_lists += 1; // a new list: numbering starts over
+                if ilvl == 0 && kind != ListKind::Numbered {
+                    self.active_numbered = None;
                 }
-                let num_id = if kind == ListKind::Bullet { 1 } else { 1 + self.numbered_lists };
-                let _ = write!(ppr, "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num_id}\"/></w:numPr>");
+                let num_id = match kind {
+                    ListKind::Bullet => 1,
+                    ListKind::Numbered => *self.active_numbered.get_or_insert_with(|| {
+                        self.numbered_lists += 1;
+                        1 + self.numbered_lists
+                    }),
+                    ListKind::Check => {
+                        self.has_check = true;
+                        CHECK_NUM_ID
+                    }
+                    ListKind::Checked => {
+                        self.has_checked = true;
+                        CHECKED_NUM_ID
+                    }
+                    ListKind::None => unreachable!(),
+                };
+                let _ = write!(ppr, "<w:numPr><w:ilvl w:val=\"{ilvl}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>");
             }
         }
-        if (attrs.spacing - 1.0).abs() > 0.001 {
-            let _ = write!(ppr, "<w:spacing w:line=\"{}\" w:lineRule=\"auto\"/>", (attrs.spacing * 240.0).round() as i32);
+        let before = if self.at_page_start { 0.0 } else { attrs.kind.space_before(term.size) };
+        let has_line = (attrs.spacing - 1.0).abs() > 0.001;
+        if before > 0.0 || has_line {
+            ppr.push_str("<w:spacing");
+            if before > 0.0 {
+                let _ = write!(ppr, " w:before=\"{}\"", twips(before));
+            }
+            if has_line {
+                let _ = write!(ppr, " w:line=\"{}\" w:lineRule=\"auto\"", (attrs.spacing * 240.0).round() as i32);
+            }
+            ppr.push_str("/>");
         }
         if attrs.list != ListKind::None {
-            ppr.push_str("<w:ind w:left=\"560\" w:hanging=\"360\"/>");
+            let left = 560 + 400 * u32::from(ilvl);
+            let _ = write!(ppr, "<w:ind w:left=\"{left}\" w:hanging=\"360\"/>");
         }
         match attrs.align {
             Align::Left => {}
@@ -513,20 +564,19 @@ impl Body {
             Align::Justify => ppr.push_str("<w:jc w:val=\"both\"/>"),
         }
         // The paragraph mark's own size keeps empty lines the right height.
-        let _ = write!(ppr, "<w:rPr>{}</w:rPr>", run_props(&self.shown(term)));
+        let _ = write!(ppr, "<w:rPr>{}</w:rPr>", run_props_with(&self.shown(term), self.checked));
         self.last_ppr_end = Some(self.xml.len() + "<w:p><w:pPr>".len() + ppr.len());
         let _ = write!(self.xml, "<w:p><w:pPr>{ppr}</w:pPr>{}</w:p>", std::mem::take(&mut self.para));
         self.has_content = false;
         self.at_page_start = false;
         self.page_break_before = false;
-        self.last_list = attrs.list;
     }
 }
 
-/// The body XML, how many separate numbered lists it uses, and the pictures it refers to.
+/// The body XML, list metadata (numbered runs, unchecked/checked checklists), and pictures used.
 /// `sect` gives a section's properties from its page numbering and whether it goes on from the
 /// page before (continuous) rather than starting a page.
-fn document_xml(doc: &Doc, sect: &dyn Fn(Numbering, bool) -> String, media: &std::collections::HashMap<u32, (Vec<u8>, &'static str)>) -> (String, u32, Vec<u32>) {
+fn document_xml(doc: &Doc, sect: &dyn Fn(Numbering, bool) -> String, media: &std::collections::HashMap<u32, (Vec<u8>, &'static str)>) -> (String, (u32, bool, bool), Vec<u32>) {
     let mut body = Body::new();
     for img in &doc.images {
         let size = doc.image_size(img);
@@ -588,7 +638,8 @@ fn document_xml(doc: &Doc, sect: &dyn Fn(Numbering, bool) -> String, media: &std
             let cap = para_start.then(|| {
                 let (tc, _) = doc.term_from(k, b);
                 let attrs = doc.flow.styles[tc].para;
-                body.title = attrs.is_chapter_title();
+                body.kind = attrs.kind;
+                body.checked = attrs.list == ListKind::Checked;
                 doc.has_drop_cap(k, b).then_some(attrs.spacing)
             });
             if let Some(Some(spacing)) = cap {
@@ -613,7 +664,7 @@ xmlns:wps=\"{NS_WPS}\" xmlns:mc=\"{NS_MC}\" mc:Ignorable=\"wps\"><w:body>{}{}</w
         body.xml,
         sect(section.0, section.1),
     );
-    (xml, body.numbered_lists, body.used_pics)
+    (xml, (body.numbered_lists, body.has_check, body.has_checked), body.used_pics)
 }
 
 /// A section's properties: the page setup, headers and footers (`refs`), how it starts and how
@@ -642,17 +693,36 @@ fn sect_xml(s: &crate::model::PageSetup, refs: &str, numbering: Numbering, conti
     )
 }
 
-/// Bullet and numbering definitions: one bullet list, and one numbered list per run of numbered paragraphs.
-fn numbering_xml(numbered_lists: u32) -> String {
-    let level = |fmt: &str, text: &str| {
+/// Bullet, numbering and checklist definitions across nesting levels `0..=MAX_LIST_INDENT`.
+fn numbering_xml(numbered_lists: u32, has_check: bool, has_checked: bool) -> String {
+    let level = |ilvl: u8, fmt: &str, text: &str| {
+        let left = 560 + 400 * u32::from(ilvl);
         format!(
-            "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{text}\"/>\
-<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"560\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{text}\"/>\
+<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{left}\" w:hanging=\"360\"/></w:pPr></w:lvl>"
         )
     };
+    let bullets: String = ["\u{2022}", "\u{25e6}", "\u{25aa}", "\u{2022}"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| level(i as u8, "bullet", m))
+        .collect();
+    let numbers: String = [("decimal", "%1."), ("lowerLetter", "%2."), ("lowerRoman", "%3."), ("decimal", "%4.")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (f, t))| level(i as u8, f, t))
+        .collect();
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns:w=\"{NS_W}\">");
-    let _ = write!(s, "<w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"singleLevel\"/>{}</w:abstractNum>", level("bullet", "\u{2022}"));
-    let _ = write!(s, "<w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"singleLevel\"/>{}</w:abstractNum>", level("decimal", "%1."));
+    let _ = write!(s, "<w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{bullets}</w:abstractNum>");
+    let _ = write!(s, "<w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{numbers}</w:abstractNum>");
+    if has_check {
+        let lvls: String = (0..=MAX_LIST_INDENT).map(|i| level(i, "bullet", "\u{2610}")).collect();
+        let _ = write!(s, "<w:abstractNum w:abstractNumId=\"2\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{lvls}</w:abstractNum>");
+    }
+    if has_checked {
+        let lvls: String = (0..=MAX_LIST_INDENT).map(|i| level(i, "bullet", "\u{2611}")).collect();
+        let _ = write!(s, "<w:abstractNum w:abstractNumId=\"3\"><w:multiLevelType w:val=\"hybridMultilevel\"/>{lvls}</w:abstractNum>");
+    }
     s.push_str("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
     for k in 0..numbered_lists {
         let _ = write!(
@@ -661,12 +731,18 @@ fn numbering_xml(numbered_lists: u32) -> String {
             k + 2
         );
     }
+    if has_check {
+        let _ = write!(s, "<w:num w:numId=\"{CHECK_NUM_ID}\"><w:abstractNumId w:val=\"2\"/></w:num>");
+    }
+    if has_checked {
+        let _ = write!(s, "<w:num w:numId=\"{CHECKED_NUM_ID}\"><w:abstractNumId w:val=\"3\"/></w:num>");
+    }
     s.push_str("</w:numbering>");
     s
 }
 
-/// The default look, plus Word's built-in "heading 1" (chapter titles, which the contents list) and
-/// "toc 1" (lines of the contents, with dots leading to the page number at `tab` twips).
+/// The default look, plus Word's built-in headings (chapter titles = Heading 1, section headings =
+/// Heading 2 and 3) and "toc 1" (lines of the contents, with dots leading to the page number at `tab` twips).
 fn styles_xml(default: &Style, tab: i32) -> String {
     let font = esc(office_font(&default.font));
     let half_points = (default.size * 2.0).round() as i32;
@@ -679,6 +755,10 @@ fn styles_xml(default: &Style, tab: i32) -> String {
 </w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"39\"/><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{tab}\"/></w:tabs><w:spacing w:after=\"100\"/></w:pPr></w:style>\
 </w:styles>"
@@ -761,7 +841,7 @@ pub fn to_docx(doc: &Doc) -> Result<Vec<u8>, String> {
     // Rotated pictures are written with their pixels turned.
     let media: std::collections::HashMap<u32, (Vec<u8>, &'static str)> =
         doc.images.iter().map(|i| (i.id, crate::images::export_media(i))).collect();
-    let (document, numbered_lists, used_pics) = document_xml(doc, &sect, &media);
+    let (document, (numbered_lists, has_check, has_checked), used_pics) = document_xml(doc, &sect, &media);
     let has_numbering = document.contains("<w:numPr>");
 
     let mut content_types = format!(
@@ -828,7 +908,7 @@ pub fn to_docx(doc: &Doc) -> Result<Vec<u8>, String> {
         text_parts.push(("word/comments.xml", comments_xml(&doc.notes)));
     }
     if has_numbering {
-        text_parts.push(("word/numbering.xml", numbering_xml(numbered_lists)));
+        text_parts.push(("word/numbering.xml", numbering_xml(numbered_lists, has_check, has_checked)));
     }
     if has_contents || facing {
         let even = if facing { "<w:evenAndOddHeaders/>" } else { "" };
@@ -982,6 +1062,28 @@ mod tests {
         assert_eq!(numbering.matches("startOverride").count(), 2);
         let xml = read_part(&bytes, "word/document.xml").unwrap();
         assert!(xml.contains("<w:numId w:val=\"2\"/>") && xml.contains("<w:numId w:val=\"3\"/>"));
+    }
+
+    #[test]
+    fn headings_nested_lists_and_checklists_export_to_word() {
+        let st = Style::new("Arial");
+        let mut d = doc_with("Top\nSub\nOuter\nInner\nTodo\nDone\n", st);
+        let set = |d: &mut Doc, end: usize, p: ParaAttrs| d.flow.styles[end].para = p;
+        set(&mut d, 3, ParaAttrs { kind: ParaKind::Heading, ..Default::default() });
+        set(&mut d, 7, ParaAttrs { kind: ParaKind::Subheading, ..Default::default() });
+        set(&mut d, 13, ParaAttrs { list: ListKind::Bullet, indent: 0, ..Default::default() });
+        set(&mut d, 19, ParaAttrs { list: ListKind::Bullet, indent: 1, ..Default::default() });
+        set(&mut d, 24, ParaAttrs { list: ListKind::Check, indent: 0, ..Default::default() });
+        set(&mut d, 29, ParaAttrs { list: ListKind::Checked, indent: 1, ..Default::default() });
+        let bytes = to_docx(&d).unwrap();
+        let xml = read_part(&bytes, "word/document.xml").unwrap();
+        let styles = read_part(&bytes, "word/styles.xml").unwrap();
+        let numbering = read_part(&bytes, "word/numbering.xml").unwrap();
+        assert!(xml.contains("<w:pStyle w:val=\"Heading2\"/>") && xml.contains("<w:pStyle w:val=\"Heading3\"/>"));
+        assert!(styles.contains("w:styleId=\"Heading2\"") && styles.contains("w:styleId=\"Heading3\""));
+        assert!(xml.contains("<w:ilvl w:val=\"1\"/>"), "nested list level written");
+        assert!(xml.contains("<w:strike/>"), "checked item is struck through");
+        assert!(numbering.contains("\u{2610}") && numbering.contains("\u{2611}"), "checkbox markers in numbering.xml");
     }
 
     #[test]

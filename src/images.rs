@@ -176,7 +176,7 @@ impl App {
         let (a, b) = self.selection();
         let (ps, _) = self.doc.para_start(a);
         let line = self.doc.para_attrs_at(a);
-        let mark_attrs = ParaAttrs { list: crate::model::ListKind::None, ..line };
+        let mark_attrs = ParaAttrs { list: crate::model::ListKind::None, indent: 0, ..line };
         let mut text = String::new();
         let mut styles = Vec::new();
         if ps != a {

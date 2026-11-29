@@ -8,7 +8,7 @@ use crate::App;
 use crate::edit::{Edit, Piece};
 use crate::images::{Handle, PicDrag, ResizeDrag};
 use crate::layout::{Ink, PageLayout, RowRef};
-use crate::model::{Align, CONTENTS_CHAR, IMAGE_CHAR, ImageData, ListKind, PAGE_BREAK, PageSetup, ParaAttrs, Style, is_terminator};
+use crate::model::{Align, CONTENTS_CHAR, IMAGE_CHAR, ImageData, ListKind, MAX_LIST_INDENT, PAGE_BREAK, PageSetup, ParaAttrs, ParaKind, Style, is_terminator};
 use crate::theme::INK;
 
 /// Roughly how a word processor groups characters when jumping by word.
@@ -418,20 +418,38 @@ impl App {
             && !self.has_selection()
             && ps == self.caret
             && self.doc.char_at(self.caret).is_some_and(is_terminator);
-        let end_of_title = attrs.is_chapter_title()
+        let end_of_heading = attrs.is_heading()
             && !self.has_selection()
             && self.doc.char_at(self.caret).is_some_and(is_terminator);
+        let in_checked = attrs.list == ListKind::Checked && !self.has_selection();
         if empty_item {
-            // Enter on an empty list item ends the list.
-            self.set_para(ctx, |p| p.list = ListKind::None);
-        } else if end_of_title {
-            // The story goes on below a chapter title in ordinary text.
+            // Enter on an empty nested list item outdents; at the top level it ends the list.
+            self.set_para(ctx, |p| {
+                if p.indent > 0 {
+                    p.indent -= 1;
+                } else {
+                    p.list = ListKind::None;
+                }
+            });
+        } else if end_of_heading {
+            // The story goes on below a chapter title or heading in ordinary text.
             let at = self.caret;
             let mark = self.doc.flow.styles[at].clone();
             let new_line = Edit::insert(at, "\n", &self.typing.with_para(attrs));
             let body = Edit::Restyle { at: at + 1, old: vec![mark.clone()], new: vec![mark.with_para(ParaAttrs::default())] };
             self.doc.apply_group(vec![new_line, body]);
             self.doc.paginate_after(ctx, &self.typing, at, at + 1, 1, 1);
+            self.set_caret(ctx, at + 1, false);
+        } else if in_checked {
+            // A new item started from a checked item begins unchecked, at the same indent.
+            let at = self.caret;
+            let (tc, _) = self.doc.term_from(at, self.doc.char_to_byte(at));
+            let mark = self.doc.flow.styles[tc].clone();
+            let unchecked = ParaAttrs { list: ListKind::Check, ..attrs };
+            let new_line = Edit::insert(at, "\n", &self.typing.with_para(attrs));
+            let next = Edit::Restyle { at: tc + 1, old: vec![mark.clone()], new: vec![mark.with_para(unchecked)] };
+            self.doc.apply_group(vec![new_line, next]);
+            self.doc.paginate_after(ctx, &self.typing, at, tc + 1, 1, 1);
             self.set_caret(ctx, at + 1, false);
         } else {
             self.insert_text(ctx, "\n");
@@ -450,7 +468,13 @@ impl App {
         }
         let (ps, _) = self.doc.para_start(self.caret);
         if ps == self.caret && self.doc.para_attrs_at(self.caret).list != ListKind::None {
-            return self.set_para(ctx, |p| p.list = ListKind::None); // first remove the bullet
+            return self.set_para(ctx, |p| {
+                if p.indent > 0 {
+                    p.indent -= 1;
+                } else {
+                    p.list = ListKind::None;
+                }
+            });
         }
         if self.caret == 0 {
             return;
@@ -741,10 +765,10 @@ impl App {
                 Key::Enter => return self.insert_page_break(ctx),
                 Key::N if m.alt => return self.add_note(ctx),
                 Key::P if shift && self.claude => return self.toggle_pen(),
-                Key::L if shift => {
-                    let on = self.doc.para_attrs_at(self.caret).list == ListKind::Bullet;
-                    return self.set_para(ctx, |p| p.list = if on { ListKind::None } else { ListKind::Bullet });
-                }
+                Key::L if shift => return self.set_list(ctx, ListKind::Bullet),
+                Key::Num0 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Body)),
+                Key::Num1 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Heading)),
+                Key::Num2 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Subheading)),
                 Key::L => return self.set_para(ctx, |p| p.align = Align::Left),
                 Key::E => return self.set_para(ctx, |p| p.align = Align::Center),
                 Key::R => return self.set_para(ctx, |p| p.align = Align::Right),
@@ -783,7 +807,18 @@ impl App {
             Key::Delete => self.delete_forward(ctx, word),
             Key::Enter if !m.command => self.press_enter(ctx),
             Key::Tab if !m.command => {
-                self.insert_text(ctx, "\t");
+                let (a, b) = self.selection();
+                let at_start = self.doc.para_start(a).0 == a;
+                let multi_para = self.doc.para_start(a).0 != self.doc.para_start(b).0;
+                let in_list = self.doc.para_attrs_at(a).list != ListKind::None
+                    || (a < b && self.doc.para_attrs_at(b).list != ListKind::None);
+                if shift && in_list {
+                    self.indent_list(ctx, -1);
+                } else if !shift && in_list && (at_start || multi_para) {
+                    self.indent_list(ctx, 1);
+                } else if !shift {
+                    self.insert_text(ctx, "\t");
+                }
                 // The tab is the story's: egui would also move the keyboard to the next widget,
                 // which then took the next keys (the caret stood still until one got through).
                 ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
@@ -847,6 +882,56 @@ impl App {
         let len = range.len();
         self.doc.apply(Edit::Restyle { at: ps, old, new }, now);
         self.doc.paginate_after(ctx, &self.typing, ps, ps + len, 0, 0);
+        ctx.request_repaint();
+    }
+
+    /// Toggle list `kind` on every paragraph the selection touches. Clicking the active kind turns
+    /// the list off (resetting indent); turning a list on turns headings back into body text.
+    pub fn set_list(&mut self, ctx: &egui::Context, kind: ListKind) {
+        let cur = self.doc.para_attrs_at(self.caret).list;
+        let same = if kind.is_check() { cur.is_check() } else { cur == kind };
+        let next = if same { ListKind::None } else { kind };
+        self.set_para(ctx, |p| {
+            if next == ListKind::None {
+                p.list = ListKind::None;
+                p.indent = 0;
+            } else {
+                if p.is_heading() {
+                    p.set_kind(ParaKind::Body);
+                }
+                if !(next.is_check() && p.list.is_check()) {
+                    p.list = next;
+                }
+            }
+        });
+    }
+
+    /// Nest or un-nest every list item the selection touches by `delta` (+1 or -1).
+    pub fn indent_list(&mut self, ctx: &egui::Context, delta: i8) {
+        self.set_para(ctx, |p| {
+            if p.list != ListKind::None {
+                p.indent = (p.indent as i16 + i16::from(delta)).clamp(0, i16::from(MAX_LIST_INDENT)) as u8;
+            }
+        });
+    }
+
+    /// Toggle the checklist item containing char `pos` between unchecked and checked.
+    pub fn toggle_checkbox(&mut self, ctx: &egui::Context, pos: usize) {
+        if !self.can_edit() {
+            return;
+        }
+        let pos = pos.min(self.max_caret());
+        let (tc, _) = self.doc.term_from(pos, self.doc.char_to_byte(pos));
+        let mark = self.doc.flow.styles[tc].clone();
+        let next = match mark.para.list {
+            ListKind::Check => ListKind::Checked,
+            ListKind::Checked => ListKind::Check,
+            _ => return,
+        };
+        let updated = mark.with_para(ParaAttrs { list: next, ..mark.para });
+        let now = ctx.input(|i| i.time);
+        self.doc.apply(Edit::Restyle { at: tc, old: vec![mark], new: vec![updated] }, now);
+        self.doc.paginate_after(ctx, &self.typing, tc, tc + 1, 0, 0);
         ctx.request_repaint();
     }
 
@@ -1107,8 +1192,9 @@ impl App {
             let pointer = ctx.input(|inp| inp.pointer.latest_pos());
             let on_picture = pointer.is_some_and(|p| layout.image_at(p - content.min).is_some());
             let on_link = pointer.is_some_and(|p| layout.link_at(p - content.min).is_some());
+            let on_check = pointer.is_some_and(|p| layout.checkbox_at(p - content.min).is_some());
             ui.output_mut(|o| {
-                o.cursor_icon = match (on_picture, on_link) {
+                o.cursor_icon = match (on_picture, on_link || on_check) {
                     (true, _) => egui::CursorIcon::Grab,
                     (_, true) => egui::CursorIcon::PointingHand,
                     _ if self.brush.is_some() => egui::CursorIcon::Copy,
@@ -1183,6 +1269,8 @@ impl App {
                     // A finger shows what it is for before the caret moves (see `Finger`).
                     self.finger = Some(Finger { from: p, last: p, since: ctx.input(|inp| inp.time), way: None });
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(FINGER_HOLD));
+                } else if let Some(local) = layout.checkbox_at(p - content.min).filter(|_| !shift) {
+                    self.toggle_checkbox(&ctx, start + local);
                 } else {
                     if let Some(c) = at(&self.doc, p) {
                         self.set_caret(&ctx, c, shift);
@@ -1215,9 +1303,13 @@ impl App {
                 keep = false; // a second finger: a pinch, or two fingers moving the page
             } else if !down {
                 // Lifted without moving: a tap.
-                if let Some(c) = at(&self.doc, f.from).filter(|_| f.way.is_none()) {
-                    self.set_caret(&ctx, c, shift);
-                    self.want_x = None;
+                if f.way.is_none() {
+                    if let Some(local) = layout.checkbox_at(f.from - content.min) {
+                        self.toggle_checkbox(&ctx, start + local);
+                    } else if let Some(c) = at(&self.doc, f.from) {
+                        self.set_caret(&ctx, c, shift);
+                        self.want_x = None;
+                    }
                 }
             } else {
                 match f.way {

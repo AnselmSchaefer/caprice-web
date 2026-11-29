@@ -149,8 +149,13 @@ the caret's page.
 ### R2 — A paragraph is formatted by its terminator, so an edit reaches back to its start
 
 `\n` (or `\u{c}`, a hard page break) ends a paragraph and carries its `ParaAttrs` (alignment, line
-spacing, list, chapter title). Changing or moving that terminator reformats the **whole** paragraph,
-including the part on earlier pages.
+spacing, list, list indent `0..=MAX_LIST_INDENT`, paragraph kind: `Body`, `ChapterTitle`, `Heading`,
+`Subheading`). Changing or moving that terminator reformats the **whole** paragraph,
+including the part on earlier pages. Only `ChapterTitle` starts a chapter (contents, drop caps,
+magic themes); `Heading` and `Subheading` are left-aligned section headings with `space_before`
+breathing room (collapsed at the top of a page, in both `paginate.rs` and `layout.rs` so R3 and R4
+hold). Checklists (`ListKind::Check` / `Checked`) draw vector checkboxes through `PageLayout::ink`
+(so screen, book turns and print match) and toggle via `Edit::Restyle` on click/tap.
 
 - `paginate_after` therefore starts at the page where the edited paragraph **begins**, not where
   the edit is. Drop caps reach further still: whether a paragraph gets one depends on the
@@ -348,7 +353,9 @@ paginating).
 ### R10 — Word export maps the model, not the pixels
 
 Word lays the document out again by its own rules, so `export.rs` maps Caprice's model onto Word's
-(table in its module comment): chapter titles → Heading 1, drop caps → Word drop caps, contents →
+(table in its module comment): chapter titles → Heading 1, section headings/subheadings → Heading 2
+and Heading 3 (with `w:before` spacing), nested lists (`ilvl` 0..=3) and checklists (`☐`/`☑` with
+`<w:strike/>` on checked runs) → multilevel `numbering.xml`, drop caps → Word drop caps, contents →
 a `TOC` field (Caprice's page numbers are only its cached result, and Word updates them on opening).
 
 - **A new formatting feature needs its Word mapping**, or a decision that it has none, in the same

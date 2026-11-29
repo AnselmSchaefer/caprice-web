@@ -10,11 +10,18 @@ use egui::text::CCursor;
 use crate::contents::{ContentsBlock, Entry, layout_contents};
 use crate::dropcap::{Float, layout_beside, layout_with_cap};
 use crate::fonts::family_for;
-use crate::model::{Align, CHAPTER_TITLE_SCALE, Doc, IMAGE_CHAR, ListKind, PAGE_BREAK, ParaAttrs, Style, is_terminator};
-use crate::theme::INK;
+use crate::model::{Align, Doc, IMAGE_CHAR, ListKind, MAX_LIST_INDENT, PAGE_BREAK, ParaAttrs, ParaKind, Style, is_terminator};
+use crate::theme::{INK, PAPER};
 
-/// Width reserved for the bullet or number of a list item, in page points.
+/// Width reserved for the bullet, number or checkbox of a top-level list item, in page points.
 pub const LIST_INDENT: f32 = 28.0;
+/// Extra indent per nested list level, in page points.
+pub const LIST_STEP: f32 = 20.0;
+
+/// Left indent of a paragraph in page points.
+pub fn list_indent(attrs: ParaAttrs) -> f32 {
+    if attrs.list == ListKind::None { 0.0 } else { LIST_INDENT + LIST_STEP * f32::from(attrs.indent.min(MAX_LIST_INDENT)) }
+}
 
 /// A background highlight over a range of chars (notes, search results).
 #[derive(Clone, Debug)]
@@ -24,13 +31,17 @@ pub struct Mark {
 }
 
 pub fn run_format(ctx: &egui::Context, st: &Style, scale: f32, background: Color32, attrs: ParaAttrs) -> TextFormat {
-    let title = attrs.is_chapter_title();
-    let size = if title { st.size * CHAPTER_TITLE_SCALE } else { st.size };
-    let (family, slant) = family_for(&st.font, st.bold || title, st.italic);
+    let size = st.size * attrs.kind.scale();
+    let (family, slant) = family_for(&st.font, st.bold || attrs.kind.is_bold(), st.italic);
     let font_id = FontId::new(size * scale, family);
     let spacing = attrs.spacing;
     let line_height = ((spacing - 1.0).abs() > 0.001).then(|| ctx.fonts_mut(|f| f.row_height(&font_id)) * spacing);
-    let color = st.color.map_or(INK, |[r, g, b]| Color32::from_rgb(r, g, b));
+    let checked = attrs.list == ListKind::Checked;
+    let color = match (st.color, checked) {
+        (Some([r, g, b]), _) => Color32::from_rgb(r, g, b),
+        (None, true) => Color32::from_rgb(130, 130, 134),
+        (None, false) => INK,
+    };
     TextFormat {
         background,
         line_height,
@@ -38,6 +49,7 @@ pub fn run_format(ctx: &egui::Context, st: &Style, scale: f32, background: Color
         color,
         italics: slant,
         underline: if st.underline { Stroke::new(scale.max(1.0), color) } else { Stroke::NONE },
+        strikethrough: if checked { Stroke::new(scale.max(1.0), color) } else { Stroke::NONE },
         ..Default::default()
     }
 }
@@ -100,6 +112,27 @@ pub struct RowGeom {
     pub height: f32,
 }
 
+/// What is drawn in the margin before the first line of a list item.
+pub enum Marker {
+    /// Filled bullet or number text, relative to `(0, p.y)`.
+    Text(Arc<egui::Galley>, Vec2),
+    /// Hollow circle bullet (nested level 1), relative to `(0, p.y)`.
+    HollowBullet { center: egui::Pos2, radius: f32 },
+    /// Filled square bullet (nested level 2), relative to `(0, p.y)`.
+    SquareBullet { center: egui::Pos2, half: f32 },
+    /// Clickable checklist box, relative to `(0, p.y)`.
+    CheckBox { rect: Rect, checked: bool },
+}
+
+/// Which kind of list marker `layout_piece` should build.
+#[derive(Clone)]
+pub enum MarkerSpec {
+    Text(String),
+    HollowBullet,
+    SquareBullet,
+    CheckBox(bool),
+}
+
 /// One paragraph (or the page's share of it), laid out.
 pub struct ParaLayout {
     /// Page-local char range of the text; `end` is where the terminator sits (or the page ends).
@@ -110,8 +143,8 @@ pub struct ParaLayout {
     pub x: f32,
     pub height: f32,
     pub galley: Arc<egui::Galley>,
-    /// Bullet or number, with its position relative to the paragraph's own top-left (before `x`).
-    pub marker: Option<(Arc<egui::Galley>, Vec2)>,
+    /// Bullet, number or checkbox before the first line.
+    pub marker: Option<Marker>,
     pub attrs: ParaAttrs,
     /// Set when the paragraph is a picture.
     pub image: Option<ImageBox>,
@@ -192,8 +225,47 @@ impl PageLayout {
             if let Some(img) = p.image {
                 ink.push(Ink::Picture(ImageBox { rect: img.rect.translate(origin.to_vec2() + vec2(0.0, p.y)), ..img }));
             }
-            if let Some((g, at)) = &p.marker {
-                ink.push(Ink::Text(g.clone(), origin + vec2(at.x, p.y + at.y)));
+            if let Some(m) = &p.marker {
+                let base = origin + vec2(0.0, p.y);
+                match m {
+                    Marker::Text(g, at) => ink.push(Ink::Text(g.clone(), base + *at)),
+                    Marker::HollowBullet { center, radius } => {
+                        let c = base + center.to_vec2();
+                        let pts: Vec<_> = (0..=16)
+                            .map(|k| {
+                                let a = std::f32::consts::TAU * k as f32 / 16.0;
+                                pos2(c.x + radius * a.cos(), c.y + radius * a.sin())
+                            })
+                            .collect();
+                        ink.push(Ink::Line(pts, (1.1 * self.scale).max(0.9), INK));
+                    }
+                    Marker::SquareBullet { center, half } => {
+                        let c = base + center.to_vec2();
+                        let h = *half;
+                        ink.push(Ink::Fill(
+                            vec![pos2(c.x - h, c.y - h), pos2(c.x + h, c.y - h), pos2(c.x + h, c.y + h), pos2(c.x - h, c.y + h)],
+                            INK,
+                        ));
+                    }
+                    Marker::CheckBox { rect, checked } => {
+                        let r = rect.translate(base.to_vec2());
+                        let quad = vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+                        if *checked {
+                            ink.push(Ink::Fill(quad, INK));
+                            let (w, h) = (r.width(), r.height());
+                            let tick = vec![
+                                pos2(r.left() + w * 0.22, r.top() + h * 0.52),
+                                pos2(r.left() + w * 0.43, r.top() + h * 0.74),
+                                pos2(r.left() + w * 0.80, r.top() + h * 0.28),
+                            ];
+                            ink.push(Ink::Line(tick, (1.5 * self.scale).max(1.1), PAPER));
+                        } else {
+                            let mut outline = quad;
+                            outline.push(r.left_top());
+                            ink.push(Ink::Line(outline, (1.15 * self.scale).max(1.0), INK));
+                        }
+                    }
+                }
             }
             if p.block().is_none() {
                 ink.push(Ink::Text(p.galley.clone(), origin + vec2(p.x, p.y)));
@@ -228,8 +300,8 @@ pub struct PieceSpec<'a> {
     pub marks: &'a [Mark],
     /// The text before a page break that has none: takes up no room.
     pub invisible: bool,
-    /// Text of the bullet/number, if this piece starts a list item.
-    pub marker: Option<String>,
+    /// Marker of the bullet/number/checkbox, if this piece starts a list item.
+    pub marker: Option<MarkerSpec>,
     /// The picture this piece is: its id, its size in page points and its rotation.
     pub image: Option<(u32, Vec2, u8)>,
     /// The contents, if this piece is them: the chapters, the height of a page, and which of the
@@ -238,7 +310,7 @@ pub struct PieceSpec<'a> {
 }
 
 pub fn layout_piece(ctx: &egui::Context, spec: &PieceSpec, local_start: usize, local_end: usize, y: f32) -> ParaLayout {
-    let indent = if spec.attrs.list == ListKind::None { 0.0 } else { LIST_INDENT * spec.scale };
+    let indent = list_indent(spec.attrs) * spec.scale;
     let wrap = (spec.content_width - indent).max(10.0);
     let job = paragraph_job(ctx, spec.text, spec.styles, spec.term, spec.attrs, spec.scale, wrap, spec.marks);
     let mut galley = ctx.fonts_mut(|f| f.layout_job(job));
@@ -292,16 +364,34 @@ pub fn layout_piece(ctx: &egui::Context, spec: &PieceSpec, local_start: usize, l
     }
     let galley = true_to_scale(ctx, spec, galley, wrap);
     let height = if spec.invisible { 0.0 } else { galley.size().y };
-    let marker = spec.marker.as_ref().map(|text| {
+    let marker = spec.marker.as_ref().map(|kind| {
         let st = spec.styles.first().unwrap_or(spec.term);
-        let font = FontId::new(st.size * spec.scale, family_for(&st.font, false, false).0);
-        let g = ctx.fonts_mut(|f| f.layout(text.clone(), font, INK, f32::INFINITY));
-        let row = galley.rows.first().map_or((0.0, g.size().y), |r| (r.pos.y, r.size.y));
-        let at = vec2(
-            (indent - 6.0 * spec.scale - g.size().x).max(0.0),
-            row.0 + (row.1 - g.size().y) / 2.0,
-        );
-        (g, at)
+        let row = galley.rows.first().map_or((0.0, st.size * spec.scale), |r| (r.pos.y, r.size.y));
+        // With line spacing above 1 the letters sit in the top `1 / spacing` of the row.
+        let text_h = if spec.attrs.spacing > 1.0 { row.1 / spec.attrs.spacing } else { row.1 };
+        let cy = row.0 + text_h * 0.52;
+        match kind {
+            MarkerSpec::Text(text) => {
+                let font = FontId::new(st.size * spec.scale, family_for(&st.font, false, false).0);
+                let g = ctx.fonts_mut(|f| f.layout(text.clone(), font, INK, f32::INFINITY));
+                let at = vec2((indent - 6.0 * spec.scale - g.size().x).max(0.0), row.0 + (text_h - g.size().y) / 2.0);
+                Marker::Text(g, at)
+            }
+            MarkerSpec::HollowBullet => {
+                let radius = (st.size * 0.19 * spec.scale).max(1.5);
+                Marker::HollowBullet { center: pos2((indent - 9.0 * spec.scale).max(radius), cy), radius }
+            }
+            MarkerSpec::SquareBullet => {
+                let half = (st.size * 0.17 * spec.scale).max(1.4);
+                Marker::SquareBullet { center: pos2((indent - 9.0 * spec.scale).max(half), cy), half }
+            }
+            MarkerSpec::CheckBox(checked) => {
+                let side = (st.size * 0.72 * spec.scale).max(6.0);
+                let right = (indent - 7.0 * spec.scale).max(side);
+                let rect = Rect::from_min_size(pos2(right - side, cy - side / 2.0), vec2(side, side));
+                Marker::CheckBox { rect, checked: *checked }
+            }
+        }
     });
     ParaLayout {
         start: local_start,
@@ -445,15 +535,41 @@ fn true_to_scale(ctx: &egui::Context, spec: &PieceSpec, galley: Arc<egui::Galley
     Arc::new(g)
 }
 
-/// Number of the list item that starts at (char `c`, byte `b`) among consecutive numbered paragraphs.
-pub fn list_number(doc: &Doc, mut c: usize, mut b: usize) -> usize {
+/// Format item number `n` (1-based) for nesting level `indent`: 1., a., i., then back to 1.
+pub fn format_list_number(n: usize, indent: u8) -> String {
+    match indent % 3 {
+        0 => format!("{n}."),
+        1 => {
+            let mut k = n.max(1);
+            let mut s = Vec::new();
+            while k > 0 {
+                k -= 1;
+                s.push((b'a' + (k % 26) as u8) as char);
+                k /= 26;
+            }
+            s.reverse();
+            format!("{}.", s.into_iter().collect::<String>())
+        }
+        _ => format!("{}.", crate::numbers::roman(n.max(1) as u32)),
+    }
+}
+
+/// Number of the list item that starts at (char `c`, byte `b`) at nesting level `level`.
+/// Deeper nested items between siblings are skipped; a shallower level or non-list starts over.
+pub fn list_number(doc: &Doc, mut c: usize, mut b: usize, level: u8) -> usize {
     let mut n = 1;
     while c > 0 {
         let prev_term = c - 1;
-        if doc.flow.styles[prev_term].para.list != ListKind::Numbered {
+        let prev = doc.flow.styles[prev_term].para;
+        if prev.list == ListKind::None || prev.indent < level {
             break;
         }
-        n += 1;
+        if prev.indent == level {
+            if prev.list != ListKind::Numbered {
+                break;
+            }
+            n += 1;
+        }
         // Step back to the start of the previous paragraph.
         match doc.flow.text[..b - 1].rfind(is_terminator) {
             Some(t) => {
@@ -516,7 +632,7 @@ impl Doc {
         let mut paras = Vec::new();
         let mut y = 0.0;
         let (mut c, mut b) = (sp.start, sp.bstart);
-        let mut number: Option<usize> = None; // the number of the last numbered paragraph seen
+        let mut numbers: [Option<usize>; (MAX_LIST_INDENT as usize) + 1] = [None; (MAX_LIST_INDENT as usize) + 1];
         // The room beside a drop cap whose paragraph ended before the letter did (page points, as
         // pagination works it out: `y / scale` is where we are at page size).
         let mut float: Option<Float> = None;
@@ -528,23 +644,37 @@ impl Doc {
             let attrs = term.para;
             let at_para_start = c == 0 || self.flow.text.as_bytes()[b - 1] == b'\n' || self.flow.text.as_bytes()[b - 1] == 0x0c;
 
-            // Which number this item has (counting from the start of its list if it began on an earlier page).
-            if attrs.list == ListKind::Numbered {
-                number = Some(match number {
-                    Some(n) if at_para_start => n + 1,
-                    Some(n) => n,
-                    None => {
-                        let (pc, pb) = if at_para_start { (c, b) } else { self.para_start(c) };
-                        list_number(self, pc, pb)
-                    }
-                });
+            // Track item number per nesting level; deeper levels restart whenever a shallower one appears.
+            let lvl = attrs.indent.min(MAX_LIST_INDENT);
+            if attrs.list == ListKind::None {
+                numbers = [None; (MAX_LIST_INDENT as usize) + 1];
             } else {
-                number = None;
+                for slot in &mut numbers[usize::from(lvl) + 1..] {
+                    *slot = None;
+                }
+                if attrs.list == ListKind::Numbered {
+                    numbers[usize::from(lvl)] = Some(match numbers[usize::from(lvl)] {
+                        Some(n) if at_para_start => n + 1,
+                        Some(n) => n,
+                        None => {
+                            let (pc, pb) = if at_para_start { (c, b) } else { self.para_start(c) };
+                            list_number(self, pc, pb, lvl)
+                        }
+                    });
+                } else {
+                    numbers[usize::from(lvl)] = None;
+                }
             }
             let is_picture = self.picture_in(c, pe_c).is_some();
             let marker = match (attrs.list, at_para_start && !is_picture) {
-                (ListKind::Bullet, true) => Some("\u{2022}".to_owned()),
-                (ListKind::Numbered, true) => Some(format!("{}.", number.unwrap_or(1))),
+                (ListKind::Bullet, true) => Some(match lvl % 3 {
+                    0 => MarkerSpec::Text("\u{2022}".to_owned()),
+                    1 => MarkerSpec::HollowBullet,
+                    _ => MarkerSpec::SquareBullet,
+                }),
+                (ListKind::Numbered, true) => Some(MarkerSpec::Text(format_list_number(numbers[usize::from(lvl)].unwrap_or(1), lvl))),
+                (ListKind::Check, true) => Some(MarkerSpec::CheckBox(false)),
+                (ListKind::Checked, true) => Some(MarkerSpec::CheckBox(true)),
                 _ => None,
             };
 
@@ -554,6 +684,7 @@ impl Doc {
                 .filter(|m| m.range.end > local(c) && m.range.start < local(pe_c))
                 .map(|m| Mark { range: m.range.start.saturating_sub(local(c))..m.range.end.min(local(pe_c)) - local(c), color: m.color })
                 .collect();
+            let invisible = pe_c == c && self.flow.text[tb..].starts_with(PAGE_BREAK) && tc == pe_c;
             let spec = PieceSpec {
                 text: &self.flow.text[b..pe_b],
                 styles: &self.flow.styles[c..pe_c],
@@ -562,7 +693,7 @@ impl Doc {
                 scale,
                 content_width,
                 marks: &piece_marks,
-                invisible: pe_c == c && self.flow.text[tb..].starts_with(PAGE_BREAK) && tc == pe_c,
+                invisible,
                 marker,
                 image: self.picture_in(c, pe_c),
                 contents: None,
@@ -570,7 +701,7 @@ impl Doc {
             let cap = self.drop_cap(ctx, c, b).filter(|_| at_para_start);
             let beside = float.take().and_then(|f| {
                 let here = y / scale;
-                if here < f.bottom - 0.5 && cap.is_none() && !is_picture {
+                if here < f.bottom - 0.5 && cap.is_none() && !is_picture && attrs.kind == ParaKind::Body {
                     Some((f, self.beside_cap(ctx, (c, b), (pe_c, pe_b), f.bottom - here, f.indent)))
                 } else {
                     y = y.max(f.bottom * scale);
@@ -602,6 +733,9 @@ impl Doc {
                     paras.extend(pieces);
                 }
                 (None, None) => {
+                    if at_para_start && y > 0.0 && !invisible {
+                        y += attrs.kind.space_before(term.size) * scale;
+                    }
                     let mut p = layout_piece(ctx, &spec, local(c), local(pe_c), y);
                     p.starts_paragraph = at_para_start;
                     y += p.height;
@@ -715,6 +849,16 @@ impl PageLayout {
         let p = self.paras.iter().find(|p| p.contents.is_some() && pos.y >= p.y && pos.y < p.y + p.height)?;
         let at = (pos - vec2(p.x, p.y)).to_pos2();
         p.contents.as_ref()?.links.iter().find(|(r, _)| r.contains(at)).map(|&(_, page)| page)
+    }
+
+    /// The page-local start of the checklist paragraph whose checkbox lies under `pos` (relative to the writing area).
+    pub fn checkbox_at(&self, pos: Vec2) -> Option<usize> {
+        let at = pos.to_pos2();
+        let pad = 4.0 * self.scale;
+        self.paras.iter().find_map(|p| match p.marker {
+            Some(Marker::CheckBox { rect, .. }) if rect.translate(vec2(0.0, p.y)).expand(pad).contains(at) => Some(p.start),
+            _ => None,
+        })
     }
 
     pub fn rows(&self) -> Vec<RowRef> {
