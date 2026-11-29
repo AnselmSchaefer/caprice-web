@@ -149,8 +149,13 @@ the caret's page.
 ### R2 — A paragraph is formatted by its terminator, so an edit reaches back to its start
 
 `\n` (or `\u{c}`, a hard page break) ends a paragraph and carries its `ParaAttrs` (alignment, line
-spacing, list, chapter title). Changing or moving that terminator reformats the **whole** paragraph,
-including the part on earlier pages.
+spacing, list, list indent `0..=MAX_LIST_INDENT`, paragraph kind: `Body`, `ChapterTitle`, `Heading`,
+`Subheading`). Changing or moving that terminator reformats the **whole** paragraph,
+including the part on earlier pages. Only `ChapterTitle` starts a chapter (contents, drop caps,
+magic themes); `Heading` and `Subheading` are left-aligned section headings with `space_before`
+breathing room (collapsed at the top of a page, in both `paginate.rs` and `layout.rs` so R3 and R4
+hold). Checklists (`ListKind::Check` / `Checked`) draw vector checkboxes through `PageLayout::ink`
+(so screen, book turns and print match) and toggle via `Edit::Restyle` on click/tap.
 
 - `paginate_after` therefore starts at the page where the edited paragraph **begins**, not where
   the edit is. Drop caps reach further still: whether a paragraph gets one depends on the
@@ -160,9 +165,19 @@ including the part on earlier pages.
   Typing must not take its style from there: after text is typed (`replace_raw`) the typing style
   stays as it was, so a colour, size or bold chosen to type with goes on to the next line. Only
   moving the caret or deleting takes the style from the text (`typing_follows_caret`).
+- **Joining two paragraphs keeps the first's format** (`editor::App::apply_replace`, and
+  `paste_formatted` for a single paragraph joining text before the caret): deleting the first
+  paragraph's terminator would otherwise leave the merged paragraph with the second's `ParaAttrs`.
+  Whenever text of the first paragraph remains (or a single break goes between an empty formatted
+  paragraph and an empty plain one), the surviving terminator is restyled in the same undo group
+  (`apply_group`) and `paginate_after` gets `old_end = term_b + 1` so every page of the second
+  paragraph reflows (R3). Deleting a blank line above a formatted paragraph, or deleting all of the
+  first paragraph, leaves the second's format alone.
 - Tests: `a_new_chapter_far_on_reflows_like_from_scratch`,
   `editing_a_title_repaginates_the_chapter_after_it_like_from_scratch`,
-  `a_colour_chosen_for_typing_goes_on_to_the_next_line`.
+  `a_colour_chosen_for_typing_goes_on_to_the_next_line`,
+  `enter_splits_paragraphs_and_keeps_their_format`,
+  `backspacing_onto_a_list_item_or_title_keeps_its_format`.
 
 ### R3 — Incremental pagination must equal full pagination
 
@@ -338,7 +353,9 @@ paginating).
 ### R10 — Word export maps the model, not the pixels
 
 Word lays the document out again by its own rules, so `export.rs` maps Caprice's model onto Word's
-(table in its module comment): chapter titles → Heading 1, drop caps → Word drop caps, contents →
+(table in its module comment): chapter titles → Heading 1, section headings/subheadings → Heading 2
+and Heading 3 (with `w:before` spacing), nested lists (`ilvl` 0..=3) and checklists (`☐`/`☑` with
+`<w:strike/>` on checked runs) → multilevel `numbering.xml`, drop caps → Word drop caps, contents →
 a `TOC` field (Caprice's page numbers are only its cached result, and Word updates them on opening).
 
 - **A new formatting feature needs its Word mapping**, or a decision that it has none, in the same

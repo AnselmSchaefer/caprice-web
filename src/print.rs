@@ -546,6 +546,8 @@ pub struct Run<'a> {
     pub text: String,
     /// Where an underline goes on the page, as egui draws it: along the bottom of the line.
     pub underline_y: f32,
+    /// Where a strikethrough goes on the page, through the middle of the letters.
+    pub strike_y: f32,
     /// Per glyph: its id, its baseline's start on the page, its width, and its bytes in `text`.
     pub glyphs: Vec<(u16, Pos2, f32, Range<usize>)>,
 }
@@ -574,7 +576,8 @@ fn runs<'a>(faces: &mut Faces<'a>, galley: &Galley, at: Pos2) -> Vec<Run<'a>> {
                 Some(r) if open && r.section == section && r.face == face => r,
                 _ => {
                     let underline_y = pos.y - g.font_ascent + g.line_height;
-                    out.push(Run { section, face, text: String::new(), underline_y, glyphs: Vec::new() });
+                    let strike_y = pos.y - g.font_ascent + g.line_height * 0.55;
+                    out.push(Run { section, face, text: String::new(), underline_y, strike_y, glyphs: Vec::new() });
                     out.last_mut().expect("just pushed")
                 }
             };
@@ -691,10 +694,13 @@ fn draw_galley(surface: &mut Surface, faces: &mut Faces, galley: &Galley, at: Po
         if format.italics {
             surface.pop();
         }
-        if format.underline.width > 0.0 {
-            let (y, w) = (run.underline_y, format.underline.width);
+        for (stroke, y) in [(format.underline, run.underline_y), (format.strikethrough, run.strike_y)] {
+            if stroke.width <= 0.0 {
+                continue;
+            }
+            let w = stroke.width;
             let line = Rect::from_min_max(pos2(first.x, y - w / 2.0), pos2(xs[xs.len() - 1], y + w / 2.0));
-            let [r, g, b, a] = format.underline.color.to_srgba_unmultiplied();
+            let [r, g, b, a] = stroke.color.to_srgba_unmultiplied();
             surface.set_fill(Some(Fill {
                 paint: rgb::Color::new(r, g, b).into(),
                 opacity: NormalizedF32::new(f32::from(a) / 255.0).unwrap_or(NormalizedF32::ONE),
@@ -756,7 +762,7 @@ mod tests {
                 (1, pos2(x, 10.0), w, at - c.len_utf8()..at)
             })
             .collect();
-        Run { section: 0, face: "f", text: text.into(), underline_y: 12.0, glyphs }
+        Run { section: 0, face: "f", text: text.into(), underline_y: 12.0, strike_y: 6.5, glyphs }
     }
 
     #[test]

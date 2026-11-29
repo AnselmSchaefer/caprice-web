@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, FontId, Id, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 
 use crate::{App, Appearance};
-use crate::model::{Align, Band, BandLook, BoxLook, CM, ListKind, Orientation, PAGE_FIELD, Style, TextBox};
+use crate::model::{Align, Band, BandLook, BoxLook, CM, ListKind, MAX_LIST_INDENT, Orientation, PAGE_FIELD, ParaKind, Style, TextBox};
 use crate::numbers::{Counting, Figures, Numbering};
 use crate::platform::fs;
 use crate::theme::{Theme, pal};
@@ -150,7 +150,8 @@ enum ParaChange {
     Align(Align),
     Spacing(f32),
     List(ListKind),
-    ChapterTitle(bool),
+    Indent(i8),
+    Kind(ParaKind),
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +159,9 @@ enum Icon {
     Align(Align),
     Bullets,
     Numbers,
+    Checklist,
+    Indent,
+    Outdent,
     Brush,
     Pad,
     /// An arrow curving back (`false`, undo) or on (`true`, redo).
@@ -190,6 +194,34 @@ fn paint_icon(p: &egui::Painter, rect: Rect, icon: Icon, ink: Color32) {
                     p.text(pos2(area.left() + 1.0, y), egui::Align2::LEFT_CENTER, (k + 1).to_string(), FontId::proportional(8.0), ink);
                 }
                 p.line_segment([pos2(area.left() + 6.5, y), pos2(area.right(), y)], stroke);
+            }
+        }
+        Icon::Checklist => {
+            let thin = Stroke::new(1.3, ink);
+            for k in 0..2 {
+                let y = area.top() + 3.0 + k as f32 * (area.height() - 6.0);
+                let box_r = Rect::from_center_size(pos2(area.left() + 2.5, y), vec2(5.2, 5.2));
+                p.rect_stroke(box_r, 0.8, thin, egui::StrokeKind::Inside);
+                if k == 0 {
+                    p.add(egui::Shape::line(
+                        vec![pos2(box_r.left() + 1.1, box_r.center().y), pos2(box_r.center().x - 0.2, box_r.bottom() - 1.2), pos2(box_r.right() - 0.9, box_r.top() + 1.1)],
+                        Stroke::new(1.2, ink),
+                    ));
+                }
+                p.line_segment([pos2(area.left() + 7.5, y), pos2(area.right(), y)], stroke);
+            }
+        }
+        Icon::Indent | Icon::Outdent => {
+            let arrow = Stroke::new(1.4, ink);
+            let cy = area.center().y;
+            if matches!(icon, Icon::Indent) {
+                p.add(egui::Shape::line(vec![pos2(area.left(), cy - 2.8), pos2(area.left() + 3.2, cy), pos2(area.left(), cy + 2.8)], arrow));
+            } else {
+                p.add(egui::Shape::line(vec![pos2(area.left() + 3.2, cy - 2.8), pos2(area.left(), cy), pos2(area.left() + 3.2, cy + 2.8)], arrow));
+            }
+            for k in 0..3 {
+                let y = area.top() + 2.0 + k as f32 * (area.height() - 4.0) / 2.0;
+                p.line_segment([pos2(area.left() + 6.0, y), pos2(area.right(), y)], stroke);
             }
         }
         Icon::Brush => {
@@ -1245,22 +1277,93 @@ impl App {
                 }
             });
         });
-        let list_icon = if attrs.list == ListKind::Numbered { Icon::Numbers } else { Icon::Bullets };
+        let list_icon = match attrs.list {
+            ListKind::Numbered => Icon::Numbers,
+            ListKind::Check | ListKind::Checked => Icon::Checklist,
+            _ => Icon::Bullets,
+        };
         icon_dropdown(ui, list_icon, attrs.list != ListKind::None, "Lists", |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(ui, Icon::Bullets, attrs.list == ListKind::Bullet, "Bulleted list (Ctrl+Shift+L)").clicked() {
+                let b = icon_button(ui, Icon::Bullets, attrs.list == ListKind::Bullet, "Bulleted list (Ctrl+Shift+L)");
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Bulleted list"));
+                if b.clicked() {
                     *para_change = Some(ParaChange::List(ListKind::Bullet));
+                    ui.close();
                 }
-                if icon_button(ui, Icon::Numbers, attrs.list == ListKind::Numbered, "Numbered list").clicked() {
+                let n = icon_button(ui, Icon::Numbers, attrs.list == ListKind::Numbered, "Numbered list");
+                n.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Numbered list"));
+                if n.clicked() {
                     *para_change = Some(ParaChange::List(ListKind::Numbered));
+                    ui.close();
+                }
+                let c = icon_button(ui, Icon::Checklist, attrs.list.is_check(), "Checklist");
+                c.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Checklist"));
+                if c.clicked() {
+                    *para_change = Some(ParaChange::List(ListKind::Check));
+                    ui.close();
                 }
             });
+            if attrs.list != ListKind::None {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let can_out = attrs.indent > 0;
+                    let out = ui.add_enabled_ui(can_out, |ui| icon_button(ui, Icon::Outdent, false, "Outdent (Shift+Tab)")).inner;
+                    out.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_out, "Outdent"));
+                    if out.clicked() {
+                        *para_change = Some(ParaChange::Indent(-1));
+                    }
+                    let can_in = attrs.indent < MAX_LIST_INDENT;
+                    let ind = ui.add_enabled_ui(can_in, |ui| icon_button(ui, Icon::Indent, false, "Indent (Tab)")).inner;
+                    ind.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_in, "Indent"));
+                    if ind.clicked() {
+                        *para_change = Some(ParaChange::Indent(1));
+                    }
+                });
+            }
         });
 
-        let chapter = egui::Button::new("Chapter").selected(attrs.is_chapter_title()).min_size(vec2(0.0, 30.0));
-        if ui.add(chapter).on_hover_text("Chapter title: starts a new chapter").clicked() {
-            *para_change = Some(ParaChange::ChapterTitle(!attrs.is_chapter_title()));
+        let active = attrs.kind != ParaKind::Body;
+        let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 30.0), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Paragraph style"));
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+        let fill = if active { pal().accent } else if resp.hovered() || open { pal().btn_hover } else { pal().btn };
+        let ink = if active { pal().on_accent } else { pal().text };
+        ui.painter().rect_filled(rect, 8.0, fill);
+        let short = if attrs.kind == ParaKind::Subheading { "Subhead" } else { attrs.kind.name() };
+        ui.painter().text(pos2(rect.left() + 7.0, rect.center().y), egui::Align2::LEFT_CENTER, short, FontId::proportional(12.0), ink);
+        let c = pos2(rect.right() - 8.5, rect.center().y);
+        let s = Stroke::new(1.5, ink);
+        ui.painter().line_segment([pos2(c.x - 3.0, c.y - 1.5), pos2(c.x, c.y + 2.0)], s);
+        ui.painter().line_segment([pos2(c.x, c.y + 2.0), pos2(c.x + 3.0, c.y - 1.5)], s);
+        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(180.0);
+            let choices = [
+                (ParaKind::Body, 13.0, false, "Ctrl+Alt+0", "Ordinary text"),
+                (ParaKind::Heading, 16.0, true, "Ctrl+Alt+1", "Section heading"),
+                (ParaKind::Subheading, 14.0, true, "Ctrl+Alt+2", "Smaller section heading"),
+                (ParaKind::ChapterTitle, 17.5, true, "", "Chapter title: starts a new chapter"),
+            ];
+            for (kind, sz, bold, shortcut, tip) in choices {
+                let mut label = egui::RichText::new(kind.name()).size(sz);
+                if bold {
+                    label = label.strong();
+                }
+                let mut btn = egui::Button::new(label).selected(attrs.kind == kind).frame(false);
+                if !shortcut.is_empty() {
+                    btn = btn.shortcut_text(shortcut);
+                }
+                let item = ui.add_sized([ui.available_width(), (sz + 12.0).max(28.0)], btn).on_hover_text(tip);
+                item.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, kind.name()));
+                if item.clicked() {
+                    *para_change = Some(ParaChange::Kind(kind));
+                    ui.close();
+                }
+            }
+        });
+        if !open {
+            resp.on_hover_text("Paragraph style: Body, Heading, Subheading, Chapter");
         }
     }
 
@@ -1397,14 +1500,11 @@ impl App {
         match out.para {
             Some(ParaChange::Align(a)) => self.set_para(ctx, |p| p.align = a),
             Some(ParaChange::Spacing(s)) => self.set_para(ctx, |p| p.spacing = s),
-            Some(ParaChange::List(kind)) => {
-                // Clicking the active kind turns the list off.
-                let kind = if self.doc.para_attrs_at(self.caret).list == kind { ListKind::None } else { kind };
-                self.set_para(ctx, |p| p.list = kind);
-            }
-            Some(ParaChange::ChapterTitle(on)) => {
-                self.set_para(ctx, |p| p.set_chapter_title(on));
-                if on {
+            Some(ParaChange::List(kind)) => self.set_list(ctx, kind),
+            Some(ParaChange::Indent(delta)) => self.indent_list(ctx, delta),
+            Some(ParaChange::Kind(kind)) => {
+                self.set_para(ctx, |p| p.set_kind(kind));
+                if kind == ParaKind::ChapterTitle {
                     self.maybe_lift_title(ctx);
                 }
             }
@@ -1565,7 +1665,7 @@ impl App {
                     ui.selectable_value(&mut setup.drop_cap_lines, 3, "3 lines").on_hover_text(tip);
                 });
                 ui.checkbox(&mut setup.contents, "Contents pages")
-                    .on_hover_text("Pages before the story listing the chapter titles and their pages. Mark titles with the Chapter button.");
+                    .on_hover_text("Pages before the story listing the chapter titles and their pages. Mark titles with Chapter in the style menu.");
                 ui.separator();
                 ui.menu_button("Page numbers", |ui| self.numbers_menu(ui, out));
             });

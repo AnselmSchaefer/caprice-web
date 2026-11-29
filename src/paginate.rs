@@ -113,7 +113,7 @@ impl Doc {
 
             // Beside a cap above: the paragraph's first lines go there, the rest on below it.
             if let Some(f) = float.take() {
-                if y < f.bottom - 0.5 && cap.is_none() && self.picture_in(c, tc).is_none() {
+                if y < f.bottom - 0.5 && cap.is_none() && self.picture_in(c, tc).is_none() && term.para.kind == crate::model::ParaKind::Body {
                     let (chars, h) = self.beside_cap(ctx, (c, b), (tc, tb), f.bottom - y, f.indent);
                     y += h;
                     if c + chars >= tc {
@@ -156,6 +156,9 @@ impl Doc {
             }
 
             // Lay out the paragraph (a window of it, if it is huge) and see how much of it fits.
+            let invisible = tc == c && is_break;
+            let before = if at_para_start && y > 0.0 && !invisible { term.para.kind.space_before(term.size) } else { 0.0 };
+            let y_para = y + before;
             let mut window = WINDOW;
             let (ec, eb, rows, height) = loop {
                 let (ec, eb) = if tc - c <= window {
@@ -177,7 +180,7 @@ impl Doc {
                     contents: None,
                 };
                 let p = layout_piece(ctx, &spec, 0, ec - c, 0.0);
-                if ec < tc && y + p.height <= limit {
+                if ec < tc && y_para + p.height <= limit {
                     window *= 2; // fits so far, but more of the paragraph follows
                     continue;
                 }
@@ -185,12 +188,12 @@ impl Doc {
             };
             let truncated = ec < tc;
 
-            let whole = !truncated && y + height <= limit;
-            let rows_fit = rows.iter().take_while(|r| y + r.y + r.height <= limit).count();
+            let whole = !truncated && y_para + height <= limit;
+            let rows_fit = rows.iter().take_while(|r| y_para + r.y + r.height <= limit).count();
             let nothing_fits_on_empty_page = rows_fit == 0 && (c, b) == (c0, b0);
             let empty_para = ec == c;
             if whole || (nothing_fits_on_empty_page && empty_para) {
-                y += height;
+                y = y_para + height;
                 match after(tc, tb) {
                     Ok(next) => (c, b) = next,
                     Err(page) => return page,
@@ -413,9 +416,9 @@ mod tests {
                 .map(|p| p.marker.as_ref().map(|_| String::new()))
                 .collect();
             assert!(marks[0].is_some() && marks[1].is_some() && marks[2].is_none() && marks[3].is_some());
-            assert_eq!(crate::layout::list_number(&d, 0, 0), 1);
-            assert_eq!(crate::layout::list_number(&d, 4, 4), 2);
-            assert_eq!(crate::layout::list_number(&d, 14, 14), 1, "an unnumbered paragraph in between restarts the count");
+            assert_eq!(crate::layout::list_number(&d, 0, 0, 0), 1);
+            assert_eq!(crate::layout::list_number(&d, 4, 4, 0), 2);
+            assert_eq!(crate::layout::list_number(&d, 14, 14, 0), 1, "an unnumbered paragraph in between restarts the count");
         });
     }
 }

@@ -1940,7 +1940,7 @@ mod tests {
 
     #[test]
     fn the_toolbar_settles_at_every_width_and_its_second_row_holds_its_tools() {
-        let labels = ["File", "Chapter", "Page", "Image", "Note", "Find", "Claude", "Scene", "Text colour", "More tools"];
+        let labels = ["File", "Paragraph style", "Page", "Image", "Note", "Find", "Claude", "Scene", "Text colour", "More tools"];
         let tools = |h: &mut Harness| -> Vec<Option<egui::Rect>> {
             h.ctx.enable_accesskit();
             h.frames(1, vec![], Modifiers::NONE);
@@ -2046,9 +2046,9 @@ mod tests {
         assert!((at[0].center().x - top.center().x).abs() < 2.0, "in the middle of the dock: {at:?}");
 
         // Everything else is under "⋯", which opens under the toolbar.
-        assert!(h.widget_rect("Chapter").is_none() && h.widget_rect("Scene").is_none());
+        assert!(h.widget_rect("Paragraph style").is_none() && h.widget_rect("Scene").is_none());
         h.click_widget("More tools");
-        for name in ["Chapter", "Page", "Insert", "Note", "Find", "Scene", "Text colour"] {
+        for name in ["Paragraph style", "Page", "Insert", "Note", "Find", "Scene", "Text colour"] {
             let at = h.widget_rect(name).unwrap_or_else(|| panic!("{name} under ⋯"));
             assert!(at.top() > top.bottom(), "{name} {at:?}");
         }
@@ -2121,7 +2121,7 @@ mod tests {
         h.frames(5, vec![], Modifiers::NONE);
         let bottom = App::dock_rect(Rect::from_min_size(Pos2::ZERO, egui::vec2(390.0, 460.0)), false);
         assert!(h.widget_rect("Fit").is_none() && h.widget_rect("+").is_none());
-        for name in ["B", "I", "U", "Chapter"] {
+        for name in ["B", "I", "U", "Paragraph style"] {
             let at = h.widget_rect(name).unwrap_or_else(|| panic!("{name} over the keyboard"));
             assert!(bottom.shrink(4.0).contains_rect(at), "{name} {at:?} in {bottom:?}");
         }
@@ -2129,15 +2129,15 @@ mod tests {
         h.width = 360.0;
         h.frames(5, vec![], Modifiers::NONE);
         let narrow = App::dock_rect(Rect::from_min_size(Pos2::ZERO, egui::vec2(360.0, 460.0)), false);
-        let (b, chapter) = (h.widget_rect("B").unwrap(), h.widget_rect("Chapter").unwrap());
-        assert!(narrow.shrink(4.0).contains_rect(b.union(chapter)), "{b:?} to {chapter:?} in {narrow:?}");
+        let (b, style_btn) = (h.widget_rect("B").unwrap(), h.widget_rect("Paragraph style").unwrap());
+        assert!(narrow.shrink(4.0).contains_rect(b.union(style_btn)), "{b:?} to {style_btn:?} in {narrow:?}");
         h.width = 390.0;
 
         // Bold, and a chapter title, while the keyboard stays up.
         h.click_widget("B");
         h.type_text("Night");
         assert!((0..5).all(|c| h.app.doc.flow.styles[c].bold), "written in bold");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         assert!(h.app.doc.para_attrs_at(h.app.caret).is_chapter_title());
         assert!(h.ime.last() == Some(&true), "the keyboard is still up");
 
@@ -3056,6 +3056,12 @@ mod tests {
             self.press_at(at, true);
             self.press_at(at, false);
             self.frames(2, vec![], Modifiers::NONE);
+        }
+
+        /// Pick a paragraph style ("Body", "Heading", "Subheading", "Chapter") from the style menu.
+        fn pick_style(&mut self, style: &str) {
+            self.click_widget("Paragraph style");
+            self.click_widget(style);
         }
     }
 
@@ -4328,7 +4334,7 @@ mod tests {
 
         // Nor across a chapter title.
         h.app.set_caret(&ctx, starts[2], false);
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         assert!(h.painted_with(starts[3]).is_empty(), "{:?}", h.app.doc.para_attrs_at(starts[2]).kind);
     }
 
@@ -4821,14 +4827,16 @@ mod tests {
         h.key(Key::L, Modifiers::COMMAND);
         assert_eq!(attrs(&h, 8).align, model::Align::Left);
         assert_eq!(attrs(&h, 0).align, model::Align::Center, "only the paragraph with the caret changes");
-        // Backspace at the start of the second paragraph joins them; the merged paragraph keeps the second's format.
+        // Backspace at the start of the second paragraph joins them; the merged paragraph keeps the first's format.
         h.key(Key::Home, Modifiers::NONE);
         h.key(Key::Backspace, Modifiers::NONE);
         assert_eq!(h.text(), "titlenext");
-        assert_eq!(attrs(&h, 0).align, model::Align::Left);
-        // And all of it can be undone.
+        assert_eq!(attrs(&h, 0).align, model::Align::Center);
+        // And all of it can be undone, restoring both paragraphs' formats.
         h.key(Key::Z, Modifiers::COMMAND);
         assert_eq!(h.text(), "title\nnext");
+        assert_eq!(attrs(&h, 0).align, model::Align::Center);
+        assert_eq!(attrs(&h, 8).align, model::Align::Left);
     }
 
     #[test]
@@ -4854,6 +4862,270 @@ mod tests {
         h.key(Key::Backspace, Modifiers::NONE);
         assert_eq!(h.text(), "one\ntwo\nplain");
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+    }
+
+    #[test]
+    fn backspacing_onto_a_list_item_or_title_keeps_its_format() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        // Bullet list, ended with Enter twice, then Backspace back up onto the last bullet.
+        h.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.type_text("Welcome");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Basics");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE); // empty plain line below the list
+        assert_eq!(h.text(), "Welcome\nBasics\n");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Welcome\nBasics");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::Bullet, "the bullet stays");
+        assert_eq!(h.app.caret, "Welcome\nBasics".len());
+        // Undo brings back the plain line below; redo joins again with the caret at the join.
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.text(), "Welcome\nBasics\n");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+        h.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(h.text(), "Welcome\nBasics");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+        assert_eq!(h.app.caret, "Welcome\nBasics".len());
+
+        // Forward Delete from the end of a bullet item pulls the plain line below into the bullet.
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text(" more");
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        h.key(Key::End, Modifiers::NONE);
+        h.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(h.text(), "Welcome\nBasics more");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+
+        // Chapter title + Enter (plain body line) + Backspace keeps the chapter title.
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.type_text("Rust or RIP");
+        h.pick_style("Chapter");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(!h.app.doc.para_attrs_at(h.app.caret).is_chapter_title());
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Rust or RIP");
+        assert!(h.app.doc.para_attrs_at(0).is_chapter_title(), "backspacing from the line below keeps the title");
+
+        // Deleting an empty plain line above a chapter title leaves the title alone.
+        h.key(Key::Home, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| p.set_chapter_title(false));
+        assert!(!h.app.doc.para_attrs_at(0).is_chapter_title());
+        assert!(h.app.doc.para_attrs_at(1).is_chapter_title());
+        h.key(Key::ArrowDown, Modifiers::NONE);
+        h.key(Key::Home, Modifiers::NONE);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Rust or RIP");
+        assert!(h.app.doc.para_attrs_at(0).is_chapter_title(), "deleting a blank line above keeps the title");
+
+        // Numbered list: Backspace from the empty plain line keeps numbering; selecting and deleting
+        // a whole list item above plain text leaves the plain text plain.
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| *p = model::ParaAttrs { list: model::ListKind::Numbered, ..Default::default() });
+        h.type_text("First");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE); // empty plain line below numbered item
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "First");
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Numbered, "numbered item stays numbered");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("plain");
+        h.app.anchor = 0;
+        h.app.set_caret(&ctx, 6, true); // select "First\n"
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "plain");
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::None, "deleting the whole list item leaves plain text plain");
+
+        // Joining a long plain paragraph onto a bullet item matches full pagination (R3).
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| *p = model::ParaAttrs::default());
+        h.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.type_text("Start ");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        let at_plain = h.app.caret;
+        h.type_text(&"A long paragraph that runs onto the next page. ".repeat(90));
+        h.app.set_caret(&ctx, at_plain, false);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Bullet);
+        let inc: Vec<usize> = h.app.doc.spans.iter().map(|s| s.start).collect();
+        let typing = h.app.typing.clone();
+        h.app.doc.full_paginate(&ctx, &typing);
+        assert_eq!(inc, h.app.doc.spans.iter().map(|s| s.start).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn headings_and_subheadings_style_sections_without_starting_chapters() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("Rust or RIP");
+        h.pick_style("Chapter");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Topics:");
+        h.pick_style("Heading");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Heading);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).align, model::Align::Left);
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body, "Enter after Heading drops to Body");
+        h.type_text("Easy:");
+        h.key(Key::Num2, Modifiers::COMMAND | Modifiers::ALT);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Subheading);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Closures");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body);
+
+        // Only Chapter starts a chapter in the contents; Heading and Subheading do not.
+        let titles: Vec<String> = h.app.doc.chapters(false).into_iter().map(|e| e.title).collect();
+        assert_eq!(titles, ["Rust or RIP"]);
+
+        // Visual hierarchy: Chapter > Heading > Subheading > Body, and headings get breathing room above them.
+        let layout = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        assert!(layout.paras[0].height > layout.paras[1].height);
+        assert!(layout.paras[1].height > layout.paras[2].height);
+        assert!(layout.paras[2].height > layout.paras[3].height);
+        let gap_before_heading = layout.paras[1].y - (layout.paras[0].y + layout.paras[0].height);
+        let gap_before_sub = layout.paras[2].y - (layout.paras[1].y + layout.paras[1].height);
+        assert!(gap_before_heading > 5.0 && gap_before_sub > 3.0, "gaps: {gap_before_heading}, {gap_before_sub}");
+
+        // Zoom invariance (R4) and incremental == full pagination (R3).
+        let at_one = layout.height;
+        for sc in [0.85f32, 1.25] {
+            let scaled = h.app.doc.layout_page(&ctx, 0, sc, &[]).height / sc;
+            assert!((scaled - at_one).abs() < 0.05, "zoom {sc}: {scaled} vs {at_one}");
+        }
+        let inc: Vec<usize> = h.app.doc.spans.iter().map(|s| s.start).collect();
+        let typing = h.app.typing.clone();
+        h.app.doc.full_paginate(&ctx, &typing);
+        assert_eq!(inc, h.app.doc.spans.iter().map(|s| s.start).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn nested_lists_indent_with_tab_and_outdent_with_shift_tab_or_enter() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.type_text("Easy");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::NONE); // indent nested bullet
+        h.type_text("Macros");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::NONE); // level 2 bullet
+        h.type_text("Attributes");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE); // empty level 2 -> outdents to level 1
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).indent, 1);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::Bullet);
+        h.type_text("Slices");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::SHIFT); // Shift+Tab outdents to level 0
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).indent, 0);
+        h.type_text("Hard");
+
+        let layout = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        assert!(matches!(layout.paras[0].marker, Some(layout::Marker::Text(_, _))));
+        assert!(matches!(layout.paras[1].marker, Some(layout::Marker::HollowBullet { .. })));
+        assert!(matches!(layout.paras[2].marker, Some(layout::Marker::SquareBullet { .. })));
+        assert!(layout.paras[1].x > layout.paras[0].x && layout.paras[2].x > layout.paras[1].x);
+
+        // Backspace at the start of a nested item first outdents, then removes the bullet.
+        let slices = h.text().find("Slices").unwrap();
+        h.app.set_caret(&ctx, slices, false);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(slices).indent, 0);
+        assert_eq!(h.app.doc.para_attrs_at(slices).list, model::ListKind::Bullet);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(slices).list, model::ListKind::None);
+
+        // Nested numbered lists format 1., a., i. and restart sub-counts under each parent.
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.app.set_list(&ctx, model::ListKind::Numbered);
+        h.type_text("First");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::NONE);
+        h.type_text("Sub A");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Sub B");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::SHIFT);
+        h.type_text("Second");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Tab, Modifiers::NONE);
+        h.type_text("Sub A again");
+        let layout = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        let markers: Vec<String> = layout
+            .paras
+            .iter()
+            .filter_map(|p| match &p.marker {
+                Some(layout::Marker::Text(g, _)) => Some(g.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["1.", "a.", "b.", "2.", "a."]);
+    }
+
+    #[test]
+    fn checklists_toggle_on_click_and_persist_in_files() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.app.set_list(&ctx, model::ListKind::Check);
+        h.type_text("Setup");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Basics");
+        h.frames(3, vec![], Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Check);
+        assert_eq!(h.app.doc.para_attrs_at(6).list, model::ListKind::Check);
+
+        // Click the first item's checkbox on screen.
+        let page_rect = h.app.last_page_rect;
+        let sc = h.app.scale_of(page_rect);
+        let content = page_rect.min + h.app.doc.setup.margin_origin() * sc;
+        let layout = h.app.page_layout(&ctx, 0, sc);
+        let box_center = match layout.paras[0].marker {
+            Some(layout::Marker::CheckBox { rect, checked }) => {
+                assert!(!checked);
+                content + rect.center().to_vec2() + egui::vec2(0.0, layout.paras[0].y)
+            }
+            _ => panic!("expected a checkbox marker"),
+        };
+        h.press_at(box_center, true);
+        h.press_at(box_center, false);
+        h.frames(2, vec![], Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Checked, "clicking checks the box");
+        assert_eq!(h.app.doc.para_attrs_at(6).list, model::ListKind::Check, "other items stay unchecked");
+
+        // Enter on a checked item starts the new item unchecked.
+        h.app.set_caret(&ctx, 5, false); // end of "Setup"
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Checked);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::Check);
+        h.type_text("Middle");
+
+        // Save and reopen preserves headings, nested indents, and checked/unchecked boxes.
+        let dir = test_dir("checklists-roundtrip");
+        let path = dir.join("outline.caprice");
+        h.app.save_to(path.clone());
+        let mut reopened = Harness::new();
+        reopened.frames(3, vec![], Modifiers::NONE);
+        let rctx = reopened.ctx.clone();
+        reopened.app.open_path(&rctx, path);
+        assert_eq!(reopened.app.doc.para_attrs_at(0).list, model::ListKind::Checked);
+        assert_eq!(reopened.app.doc.para_attrs_at(6).list, model::ListKind::Check);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5001,14 +5273,15 @@ mod tests {
         assert!(h.app.doc.chapters(false).is_empty(), "the story's own words are not made a title");
         assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::None);
         assert_eq!(h.app.doc.para_attrs_at(12).list, model::ListKind::None, "nor an item");
-        // A heading pasted into an empty paragraph is a chapter title.
+        // An h1 pasted into an empty paragraph is a chapter title; an h2 is a section heading.
         h.key(Key::End, Modifiers::COMMAND);
         h.type_text("\n");
-        platform::put_html_on_clipboard("<h2>Two</h2>");
-        h.frames(1, vec![egui::Event::Paste("Two".into())], Modifiers::NONE);
+        platform::put_html_on_clipboard("<h1>Two</h1><h2>Sub</h2>");
+        h.frames(1, vec![egui::Event::Paste("Two\nSub".into())], Modifiers::NONE);
         h.frames(2, vec![], Modifiers::NONE);
         let titles: Vec<String> = h.app.doc.chapters(false).into_iter().map(|e| e.title).collect();
         assert_eq!(titles, ["Two"]);
+        assert_eq!(h.app.doc.para_attrs_at(h.text().find("Sub").unwrap()).kind, model::ParaKind::Heading);
     }
 
     #[test]
@@ -6803,7 +7076,7 @@ mod tests {
         assert!(built.2 == 0.0 && beside_the_page(&h, built.0), "beside the page, not finished while its chapter is written: {built:?}");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.frames((eggs::own::FINISH * 60.0 * 0.4) as usize, vec![], Modifiers::NONE);
         let seen = own_seen(&h);
         assert!(seen.pieces.len() == 2 && seen.pieces[0].2 > 0.0 && seen.pieces[0].2 < 1.0, "finishing: {:?}", seen.pieces);
@@ -6863,7 +7136,7 @@ mod tests {
         // A new chapter is no new beach: its pages count on.
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text(&SENTENCE.repeat(90));
         assert!(h.app.doc.pages() >= 3);
@@ -6901,7 +7174,7 @@ mod tests {
         assert_eq!(own_seen(&h).pieces[0].1, 2, "a coconut a page");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.frames((eggs::own::FINISH * 60.0) as usize + 10, vec![], Modifiers::NONE);
         let seen = own_seen(&h);
         assert_eq!((seen.fallen, seen.pieces[0].1, seen.pieces[0].2), (2, 0, 1.0), "the first palm's coconuts on the sand, none left on it");
@@ -7018,7 +7291,7 @@ mod tests {
         h.type_text(SENTENCE);
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text(&SENTENCE.repeat(150));
         h.frames(4, vec![], Modifiers::NONE);
@@ -7220,7 +7493,7 @@ mod tests {
                 } else {
                     h.key(Key::Enter, Modifiers::NONE);
                     h.type_text(title);
-                    h.click_widget("Chapter");
+                    h.pick_style("Chapter");
                 }
                 h.key(Key::Enter, Modifiers::NONE);
                 h.type_text(&SENTENCE.repeat(sentences));
@@ -8987,7 +9260,7 @@ mod tests {
     /// "Chapter One" made a chapter title with the Chapter button, the caret after it.
     fn chapter_one(h: &mut Harness) {
         h.type_text("Chapter One");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
     }
 
     fn beside_the_page(h: &Harness, plant: egui::Rect) -> bool {
@@ -9028,7 +9301,7 @@ mod tests {
         assert_eq!(h.app.eggs.plants.iter().map(|p| p.1).collect::<Vec<_>>(), [false], "a bud while the chapter is being written");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("The next morning.");
         h.frames(200, vec![], Modifiers::NONE);
@@ -9205,7 +9478,7 @@ mod tests {
 
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.frames(20, vec![], Modifiers::NONE);
         assert_eq!(ships(&h), [(0, eggs::PARTS, false)], "finished at once, in the yard");
         h.frames((eggs::LAUNCH * 60.0) as usize + 30, vec![], Modifiers::NONE);
@@ -9223,7 +9496,7 @@ mod tests {
                 h.key(Key::Enter, Modifiers::NONE);
             }
             h.type_text(title);
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text("It was nearly midnight.");
             h.frames((eggs::LAUNCH * 60.0) as usize + 300, vec![], Modifiers::NONE);
@@ -9235,7 +9508,7 @@ mod tests {
         let at = h.app.doc.chapters(false)[1].at;
         let ctx = h.ctx.clone();
         h.app.set_caret(&ctx, at, false);
-        h.click_widget("Chapter");
+        h.pick_style("Body");
         assert_eq!(h.app.doc.chapters(false).len(), 2);
         h.frames((eggs::LAUNCH * 60.0) as usize + 300, vec![], Modifiers::NONE);
     }
@@ -9298,7 +9571,7 @@ mod tests {
         assert!(h.app.eggs.plants.is_empty());
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         let from = h.painted_at("Chapter Two").unwrap();
         h.frames(300, vec![], Modifiers::NONE);
         assert!(from.x < h.painted_at("Chapter Two").unwrap().x - 100.0, "the next from the left: {from:?}");
@@ -9312,7 +9585,7 @@ mod tests {
             h.app.eggs.odds = None;
             for n in ["One", "Two", "Three", "Four", "Five"] {
                 h.type_text(&format!("Chapter {n}"));
-                h.click_widget("Chapter");
+                h.pick_style("Chapter");
                 let by = h.app.eggs.lift.map(|l| l.by);
                 assert!(by.is_some_and(|by| matches!(by, eggs::Carrier::Dragon { .. }) == dragon), "Chapter {n} in {theme:?}");
                 h.frames((eggs::COURSE * by.unwrap().pace() * 60.0) as usize + 60, vec![], Modifiers::NONE);
@@ -9328,6 +9601,7 @@ mod tests {
             let mut h = Harness::new();
             in_the_theme(&mut h, theme, 1.0);
             h.type_text("Chapter One");
+            h.tap_widget("Paragraph style");
             h.tap_widget("Chapter");
             let lift = h.app.eggs.lift.expect("it came");
             h.frames((eggs::OVER * lift.by.pace() * 60.0) as usize, vec![], Modifiers::NONE);
@@ -9391,7 +9665,7 @@ mod tests {
         assert!(coming.x > rest.x + 100.0 && (coming.y - rest.y).abs() < 150.0, "in from the right, near its height: {coming:?}");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         let from = h.painted_at("Chapter Two").unwrap();
         h.frames(300, vec![], Modifiers::NONE);
         assert!(from.x < h.painted_at("Chapter Two").unwrap().x - 100.0, "the next from the left: {from:?}");
@@ -9499,7 +9773,7 @@ mod tests {
         for (n, lanterns) in [("Two", 1), ("Three", 2)] {
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.frames(30, vec![], Modifiers::NONE);
             assert!(!seen(&h).flowing.is_empty(), "Chapter {n}: the swarm flies to the trees");
             h.frames((eggs::forest::MERGE * 60.0) as usize + 10, vec![], Modifiers::NONE);
@@ -9596,7 +9870,7 @@ mod tests {
             h.type_text(&"It was nearly midnight and the Prime Minister sat alone in his office. ".repeat(20));
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             let lift = h.app.eggs.lift.expect("it came");
             let eggs::Carrier::Octopus { right } = lift.by else { panic!("{:?}", lift.by) };
             sides.push(right);
@@ -9630,7 +9904,7 @@ mod tests {
         for (n, corals) in [("Two", 2), ("Three", 3)] {
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.frames(60, vec![], Modifiers::NONE);
             let reef = seen(&h);
             assert_eq!(reef.corals.len(), corals, "Chapter {n}: a new coral begun");
@@ -9718,7 +9992,7 @@ mod tests {
             let built = seen(&h).igloos[chapters - 2];
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             assert!(h.app.eggs.lift.is_none(), "Chapter {n}: nothing brings the title");
             h.frames((eggs::snow::FINISH * 60.0 * 0.3) as usize, vec![], Modifiers::NONE);
             let hill = seen(&h);
@@ -9837,7 +10111,7 @@ mod tests {
         h.type_text("It was dark.\n");
         let two = h.app.caret;
         h.type_text("Chapter Two");
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("The next morning.");
         h.frames(10, vec![], Modifiers::NONE);
@@ -9861,7 +10135,7 @@ mod tests {
         in_the_theme(&mut h, theme::Theme::Snow, 0.0);
         for n in ["One", "Two", "Three"] {
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&SENTENCE.repeat(60));
             h.key(Key::Enter, Modifiers::NONE);
@@ -9912,7 +10186,7 @@ mod tests {
         in_the_theme(&mut h, theme::Theme::Snow, 0.0);
         for n in ["One", "Two", "Three"] {
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&SENTENCE.repeat(60));
             h.key(Key::Enter, Modifiers::NONE);
@@ -9972,7 +10246,7 @@ mod tests {
         for (n, plots) in [("Two", 2), ("Three", 3)] {
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text(&format!("Chapter {n}"));
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.frames(10, vec![], Modifiers::NONE);
             let v = seen(&h);
             let grapes = v.plots[plots - 2].1;
@@ -10076,7 +10350,7 @@ mod tests {
         h.frames(3, vec![], Modifiers::NONE);
         for title in ["Chapter One", "Chapter Two"] {
             h.type_text(title);
-            h.click_widget("Chapter");
+            h.pick_style("Chapter");
             h.key(Key::Enter, Modifiers::NONE);
             h.type_text("Words of the chapter.");
             h.key(Key::Enter, Modifiers::NONE);
@@ -10095,7 +10369,7 @@ mod tests {
         h.type_text("Chapter Three");
         h.frames(3, vec![], Modifiers::NONE);
         // The title written first, then made one: nothing typed since.
-        h.click_widget("Chapter");
+        h.pick_style("Chapter");
         h.frames(3, vec![], Modifiers::NONE);
         h.app.themes.choose(&ctx, theme::Theme::Garden);
         h.wait(1.0);
@@ -10868,7 +11142,7 @@ mod tests {
         laptop.key(Key::Enter, Modifiers::NONE);
         for n in ["One", "Two", "Three"] {
             laptop.type_text(&format!("Chapter {n}"));
-            laptop.click_widget("Chapter");
+            laptop.pick_style("Chapter");
             laptop.key(Key::Enter, Modifiers::NONE);
             laptop.type_text(&SENTENCE.repeat(60));
             laptop.key(Key::Enter, Modifiers::NONE);

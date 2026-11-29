@@ -8,7 +8,7 @@ use crate::App;
 use crate::layout::Ink;
 use crate::notes::NoteLook;
 use crate::render::BEHIND_FILL;
-use crate::theme::{INK, PAPER};
+use crate::theme::PAPER;
 
 /// Share of a page's turn spent turning it over; the rest slides it onto the pile.
 pub const TURN: f32 = 0.75;
@@ -167,20 +167,9 @@ impl App {
             let mut tess = Tessellator::new(ctx.pixels_per_point(), TessellationOptions::default(), font_tex, vec![]);
             let mut text_mesh = Mesh::default();
             let origin = self.doc.setup.margin_origin() * sc;
-            // The header, footer and text boxes bend with the paper too, those behind the story under it.
-            for shape in self.underlay(ctx, i, sc).into_iter().filter_map(Ink::shape) {
+            // The header, footer, text boxes and the page's own ink (text, bullets, checkboxes) bend with the paper.
+            for shape in self.underlay(ctx, i, sc).into_iter().chain(page.ink(origin.to_pos2())).filter_map(Ink::shape) {
                 tess.tessellate_shape(shape, &mut text_mesh);
-            }
-            for p in &page.paras {
-                if let Some((g, at)) = &p.marker {
-                    tess.tessellate_shape(Shape::galley(pos2(origin.x + at.x, origin.y + p.y + at.y), g.clone(), INK), &mut text_mesh);
-                }
-                if p.block().is_none() {
-                    tess.tessellate_shape(Shape::galley(pos2(origin.x + p.x, origin.y + p.y), p.galley.clone(), INK), &mut text_mesh);
-                }
-                for (g, at) in p.contents.iter().flat_map(|c| &c.texts) {
-                    tess.tessellate_shape(Shape::galley(pos2(origin.x + p.x + at.x, origin.y + p.y + at.y), g.clone(), INK), &mut text_mesh);
-                }
             }
             // Those in front go over the pictures, so they get a mesh of their own, drawn after them.
             let mut front_mesh = Mesh::default();
