@@ -4821,14 +4821,16 @@ mod tests {
         h.key(Key::L, Modifiers::COMMAND);
         assert_eq!(attrs(&h, 8).align, model::Align::Left);
         assert_eq!(attrs(&h, 0).align, model::Align::Center, "only the paragraph with the caret changes");
-        // Backspace at the start of the second paragraph joins them; the merged paragraph keeps the second's format.
+        // Backspace at the start of the second paragraph joins them; the merged paragraph keeps the first's format.
         h.key(Key::Home, Modifiers::NONE);
         h.key(Key::Backspace, Modifiers::NONE);
         assert_eq!(h.text(), "titlenext");
-        assert_eq!(attrs(&h, 0).align, model::Align::Left);
-        // And all of it can be undone.
+        assert_eq!(attrs(&h, 0).align, model::Align::Center);
+        // And all of it can be undone, restoring both paragraphs' formats.
         h.key(Key::Z, Modifiers::COMMAND);
         assert_eq!(h.text(), "title\nnext");
+        assert_eq!(attrs(&h, 0).align, model::Align::Center);
+        assert_eq!(attrs(&h, 8).align, model::Align::Left);
     }
 
     #[test]
@@ -4854,6 +4856,107 @@ mod tests {
         h.key(Key::Backspace, Modifiers::NONE);
         assert_eq!(h.text(), "one\ntwo\nplain");
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+    }
+
+    #[test]
+    fn backspacing_onto_a_list_item_or_title_keeps_its_format() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        // Bullet list, ended with Enter twice, then Backspace back up onto the last bullet.
+        h.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.type_text("Welcome");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Basics");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE); // empty plain line below the list
+        assert_eq!(h.text(), "Welcome\nBasics\n");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Welcome\nBasics");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::Bullet, "the bullet stays");
+        assert_eq!(h.app.caret, "Welcome\nBasics".len());
+        // Undo brings back the plain line below; redo joins again with the caret at the join.
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.text(), "Welcome\nBasics\n");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).list, model::ListKind::None);
+        h.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(h.text(), "Welcome\nBasics");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+        assert_eq!(h.app.caret, "Welcome\nBasics".len());
+
+        // Forward Delete from the end of a bullet item pulls the plain line below into the bullet.
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text(" more");
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        h.key(Key::End, Modifiers::NONE);
+        h.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(h.text(), "Welcome\nBasics more");
+        assert_eq!(h.app.doc.para_attrs_at(8).list, model::ListKind::Bullet);
+
+        // Chapter title + Enter (plain body line) + Backspace keeps the chapter title.
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.type_text("Rust or RIP");
+        h.click_widget("Chapter");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(!h.app.doc.para_attrs_at(h.app.caret).is_chapter_title());
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Rust or RIP");
+        assert!(h.app.doc.para_attrs_at(0).is_chapter_title(), "backspacing from the line below keeps the title");
+
+        // Deleting an empty plain line above a chapter title leaves the title alone.
+        h.key(Key::Home, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| p.set_chapter_title(false));
+        assert!(!h.app.doc.para_attrs_at(0).is_chapter_title());
+        assert!(h.app.doc.para_attrs_at(1).is_chapter_title());
+        h.key(Key::ArrowDown, Modifiers::NONE);
+        h.key(Key::Home, Modifiers::NONE);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "Rust or RIP");
+        assert!(h.app.doc.para_attrs_at(0).is_chapter_title(), "deleting a blank line above keeps the title");
+
+        // Numbered list: Backspace from the empty plain line keeps numbering; selecting and deleting
+        // a whole list item above plain text leaves the plain text plain.
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| *p = model::ParaAttrs { list: model::ListKind::Numbered, ..Default::default() });
+        h.type_text("First");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE); // empty plain line below numbered item
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "First");
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Numbered, "numbered item stays numbered");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("plain");
+        h.app.anchor = 0;
+        h.app.set_caret(&ctx, 6, true); // select "First\n"
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), "plain");
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::None, "deleting the whole list item leaves plain text plain");
+
+        // Joining a long plain paragraph onto a bullet item matches full pagination (R3).
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.app.set_para(&ctx, |p| *p = model::ParaAttrs::default());
+        h.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.type_text("Start ");
+        h.key(Key::Enter, Modifiers::NONE);
+        h.key(Key::Enter, Modifiers::NONE);
+        let at_plain = h.app.caret;
+        h.type_text(&"A long paragraph that runs onto the next page. ".repeat(90));
+        h.app.set_caret(&ctx, at_plain, false);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(0).list, model::ListKind::Bullet);
+        let inc: Vec<usize> = h.app.doc.spans.iter().map(|s| s.start).collect();
+        let typing = h.app.typing.clone();
+        h.app.doc.full_paginate(&ctx, &typing);
+        assert_eq!(inc, h.app.doc.spans.iter().map(|s| s.start).collect::<Vec<_>>());
     }
 
     #[test]

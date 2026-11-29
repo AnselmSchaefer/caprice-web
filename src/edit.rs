@@ -195,27 +195,33 @@ impl Doc {
     /// Undo the last step; returns where the caret should go.
     pub fn undo(&mut self) -> Option<usize> {
         let group = self.history.undo.pop()?;
-        let mut caret = 0;
+        let (mut caret, mut text_caret) = (0, None);
         for edit in group.iter().rev() {
             let inv = edit.inverse();
             self.apply_raw(&inv);
             caret = inv.caret_after();
+            if matches!(inv, Edit::Replace { .. }) {
+                text_caret = Some(caret);
+            }
         }
         self.history.redo.push(group);
         self.history.last_edit_time = f64::NEG_INFINITY;
-        Some(caret)
+        Some(text_caret.unwrap_or(caret))
     }
 
     pub fn redo(&mut self) -> Option<usize> {
         let group = self.history.redo.pop()?;
-        let mut caret = 0;
+        let (mut caret, mut text_caret) = (0, None);
         for edit in &group {
             self.apply_raw(edit);
             caret = edit.caret_after();
+            if matches!(edit, Edit::Replace { .. }) {
+                text_caret = Some(caret);
+            }
         }
         self.history.undo.push(group);
         self.history.last_edit_time = f64::NEG_INFINITY;
-        Some(caret)
+        Some(text_caret.unwrap_or(caret))
     }
 
     /// An edit made on the device holding the pen, followed here (R34): applied as it was there,

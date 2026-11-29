@@ -43,7 +43,8 @@ pub enum ParaKind {
 pub const CHAPTER_TITLE_SCALE: f32 = 1.6;
 
 /// Paragraph formatting. It lives on the paragraph's terminating character (`\n` or `\f`), like
-/// Word keeps it on the paragraph mark, so splitting, merging and undo handle it for free.
+/// Word keeps it on the paragraph mark; joining paragraphs carries the first's onto the surviving
+/// mark (`editor.rs`, R2).
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct ParaAttrs {
     pub align: Align,

@@ -168,12 +168,48 @@ impl App {
             .collect();
         let typed = !text.is_empty();
         let typing = self.typing.clone();
-        let edit = Edit::Replace { at: a, old, new: Piece { text, styles } };
-        self.apply_edit(ctx, edit, b);
+        self.apply_replace(ctx, a, b, old, Piece { text, styles }, line_format);
         // Typing goes on in the style it was typed in. After a new line the caret is before the
         // old paragraph's mark, and taking its style lost a colour or size chosen to type with.
         if typed {
             self.typing = typing;
+        }
+    }
+
+    /// Apply a replacement of `a..b`. When it removes a paragraph break without inserting one,
+    /// the two paragraphs join on the second's mark; if the first still has text (or a single
+    /// break went between an empty formatted paragraph and an empty plain one), carry the first's
+    /// `ParaAttrs` onto that mark in the same undo step (R2).
+    fn apply_replace(&mut self, ctx: &egui::Context, a: usize, b: usize, old: Piece, new: Piece, line_format: ParaAttrs) {
+        // Another device holds the pen (R34).
+        if !self.can_edit() {
+            return;
+        }
+        let joins = old.text.chars().any(is_terminator) && !new.text.chars().any(is_terminator);
+        let restyle = joins
+            .then(|| {
+                let (ps, _) = self.doc.para_start(a);
+                let (term_b, _) = self.doc.term_from(b, self.doc.char_to_byte(b));
+                let mark = &self.doc.flow.styles[term_b];
+                let empty_join = b == a + 1 && b == term_b && new.text.is_empty() && mark.para == ParaAttrs::default();
+                let keep_first = a > ps || empty_join;
+                let formatted = mark.with_para(line_format);
+                (keep_first && formatted != *mark).then(|| {
+                    let term_after = a + new.chars() + (term_b - b);
+                    (Edit::Restyle { at: term_after, old: vec![mark.clone()], new: vec![formatted] }, term_b + 1)
+                })
+            })
+            .flatten();
+        let replace = Edit::Replace { at: a, old, new };
+        match restyle {
+            Some((restyle, old_end)) => {
+                let (dchars, dbytes) = replace.delta();
+                let caret = replace.caret_after();
+                self.doc.apply_group(vec![replace, restyle]);
+                self.doc.paginate_after(ctx, &self.typing, a, old_end, dchars, dbytes);
+                self.set_caret(ctx, caret, false);
+            }
+            None => self.apply_edit(ctx, replace, b),
         }
     }
 
@@ -293,17 +329,27 @@ impl App {
         let (ba, bb) = (self.doc.char_to_byte(a), self.doc.char_to_byte(b));
         let old = Piece { text: self.doc.flow.text[ba..bb].to_owned(), styles: self.doc.flow.styles[a..b].to_vec() };
         let end = a + styles.len();
+        let joins = paras.len() == 1 && !starts_line && old.text.chars().any(is_terminator);
         let replace = Edit::Replace { at: a, old, new: Piece { text, styles } };
         let (dchars, dbytes) = replace.delta();
         // The paragraph the last one ends is all pasted: it takes the last one's format.
-        let mark = &self.doc.flow.styles[b];
-        let formatted = mark.with_para(last.attrs(mark.para.spacing));
-        let restyle = (ends_line && (paras.len() > 1 || starts_line) && formatted != *mark)
-            .then(|| Edit::Restyle { at: end, old: vec![mark.clone()], new: vec![formatted] });
+        // Otherwise, a single pasted paragraph joining onto text before the caret keeps that paragraph's format.
+        let restyle = if ends_line && (paras.len() > 1 || starts_line) {
+            let mark = &self.doc.flow.styles[b];
+            let formatted = mark.with_para(last.attrs(mark.para.spacing));
+            (formatted != *mark).then(|| (Edit::Restyle { at: end, old: vec![mark.clone()], new: vec![formatted] }, b + 1))
+        } else if joins {
+            let (term_b, _) = self.doc.term_from(b, bb);
+            let mark = &self.doc.flow.styles[term_b];
+            let formatted = mark.with_para(line);
+            (formatted != *mark).then(|| (Edit::Restyle { at: end + (term_b - b), old: vec![mark.clone()], new: vec![formatted] }, term_b + 1))
+        } else {
+            None
+        };
         let old_end = match restyle {
-            Some(restyle) => {
+            Some((restyle, old_end)) => {
                 self.doc.apply_group(vec![replace, restyle]);
-                b + 1
+                old_end
             }
             None if a == b && end == a => return,
             None => {
@@ -362,7 +408,7 @@ impl App {
 
         let (ba, bb) = (self.doc.char_to_byte(a), self.doc.char_to_byte(b));
         let old = Piece { text: self.doc.flow.text[ba..bb].to_owned(), styles: self.doc.flow.styles[a..b].to_vec() };
-        self.apply_edit(ctx, Edit::Replace { at: a, old, new: Piece { text, styles } }, b);
+        self.apply_replace(ctx, a, b, old, Piece { text, styles }, line);
     }
 
     pub fn press_enter(&mut self, ctx: &egui::Context) {

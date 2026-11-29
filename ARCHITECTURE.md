@@ -160,9 +160,19 @@ including the part on earlier pages.
   Typing must not take its style from there: after text is typed (`replace_raw`) the typing style
   stays as it was, so a colour, size or bold chosen to type with goes on to the next line. Only
   moving the caret or deleting takes the style from the text (`typing_follows_caret`).
+- **Joining two paragraphs keeps the first's format** (`editor::App::apply_replace`, and
+  `paste_formatted` for a single paragraph joining text before the caret): deleting the first
+  paragraph's terminator would otherwise leave the merged paragraph with the second's `ParaAttrs`.
+  Whenever text of the first paragraph remains (or a single break goes between an empty formatted
+  paragraph and an empty plain one), the surviving terminator is restyled in the same undo group
+  (`apply_group`) and `paginate_after` gets `old_end = term_b + 1` so every page of the second
+  paragraph reflows (R3). Deleting a blank line above a formatted paragraph, or deleting all of the
+  first paragraph, leaves the second's format alone.
 - Tests: `a_new_chapter_far_on_reflows_like_from_scratch`,
   `editing_a_title_repaginates_the_chapter_after_it_like_from_scratch`,
-  `a_colour_chosen_for_typing_goes_on_to_the_next_line`.
+  `a_colour_chosen_for_typing_goes_on_to_the_next_line`,
+  `enter_splits_paragraphs_and_keeps_their_format`,
+  `backspacing_onto_a_list_item_or_title_keeps_its_format`.
 
 ### R3 — Incremental pagination must equal full pagination
 
