@@ -27,6 +27,16 @@ pub enum ListKind {
     None,
     Bullet,
     Numbered,
+    /// An unchecked checklist item.
+    Check,
+    /// A checked checklist item.
+    Checked,
+}
+
+impl ListKind {
+    pub fn is_check(self) -> bool {
+        matches!(self, ListKind::Check | ListKind::Checked)
+    }
 }
 
 /// What a paragraph is in the story's structure.
@@ -37,10 +47,18 @@ pub enum ParaKind {
     /// Starts a chapter. Drawn larger and bold (see `CHAPTER_TITLE_SCALE`), on top of its own
     /// character formatting, so taking the title off gives the plain text back.
     ChapterTitle,
+    /// A section heading: left-aligned, larger and bold, with room above it. Does not start a chapter.
+    Heading,
+    /// A smaller section heading: left-aligned, slightly larger and bold, with room above it.
+    Subheading,
 }
 
-/// How much larger a chapter title is drawn than its characters' own size.
+/// How much larger each heading kind is drawn than its characters' own size.
 pub const CHAPTER_TITLE_SCALE: f32 = 1.6;
+pub const HEADING_SCALE: f32 = 1.3;
+pub const SUBHEADING_SCALE: f32 = 1.15;
+/// Deepest list nesting level (0 = top level, 3 = fourth level).
+pub const MAX_LIST_INDENT: u8 = 3;
 
 /// Paragraph formatting. It lives on the paragraph's terminating character (`\n` or `\f`), like
 /// Word keeps it on the paragraph mark; joining paragraphs carries the first's onto the surviving
@@ -53,17 +71,56 @@ pub struct ParaAttrs {
     pub list: ListKind,
     #[serde(default, skip_serializing_if = "ParaKind::is_body")]
     pub kind: ParaKind,
+    /// Nesting level of a list item (0 = top level, up to `MAX_LIST_INDENT`).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub indent: u8,
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
 }
 
 impl Default for ParaAttrs {
     fn default() -> Self {
-        Self { align: Align::Left, spacing: 1.0, list: ListKind::None, kind: ParaKind::Body }
+        Self { align: Align::Left, spacing: 1.0, list: ListKind::None, kind: ParaKind::Body, indent: 0 }
     }
 }
 
 impl ParaKind {
     fn is_body(&self) -> bool {
         *self == ParaKind::Body
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            ParaKind::Body => 1.0,
+            ParaKind::ChapterTitle => CHAPTER_TITLE_SCALE,
+            ParaKind::Heading => HEADING_SCALE,
+            ParaKind::Subheading => SUBHEADING_SCALE,
+        }
+    }
+
+    pub fn is_bold(self) -> bool {
+        self != ParaKind::Body
+    }
+
+    /// Breathing room above a section heading, in page points, for body size `base`.
+    /// Collapsed to zero at the top of a page (`paginate.rs`, `layout.rs`).
+    pub fn space_before(self, base: f32) -> f32 {
+        match self {
+            ParaKind::Heading => base * 0.75,
+            ParaKind::Subheading => base * 0.45,
+            ParaKind::Body | ParaKind::ChapterTitle => 0.0,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ParaKind::Body => "Body",
+            ParaKind::Heading => "Heading",
+            ParaKind::Subheading => "Subheading",
+            ParaKind::ChapterTitle => "Chapter",
+        }
     }
 }
 
@@ -72,13 +129,31 @@ impl ParaAttrs {
         self.kind == ParaKind::ChapterTitle
     }
 
+    /// Any heading kind (`ChapterTitle`, `Heading`, `Subheading`).
+    pub fn is_heading(&self) -> bool {
+        self.kind != ParaKind::Body
+    }
+
+    /// Set the paragraph's structural kind: headings leave any list, and a chapter title centres
+    /// itself (turning back into body text returns a chapter title to left alignment).
+    pub fn set_kind(&mut self, kind: ParaKind) {
+        match kind {
+            ParaKind::ChapterTitle => {
+                *self = ParaAttrs { kind, align: Align::Center, list: ListKind::None, indent: 0, ..*self };
+            }
+            ParaKind::Heading | ParaKind::Subheading => {
+                *self = ParaAttrs { kind, align: Align::Left, list: ListKind::None, indent: 0, ..*self };
+            }
+            ParaKind::Body => {
+                let align = if self.kind == ParaKind::ChapterTitle { Align::Left } else { self.align };
+                *self = ParaAttrs { kind: ParaKind::Body, align, ..*self };
+            }
+        }
+    }
+
     /// The paragraph made a chapter title (centered, no list), or back into ordinary text.
     pub fn set_chapter_title(&mut self, on: bool) {
-        if on {
-            *self = ParaAttrs { kind: ParaKind::ChapterTitle, align: Align::Center, list: ListKind::None, ..*self };
-        } else {
-            *self = ParaAttrs { kind: ParaKind::Body, align: Align::Left, ..*self };
-        }
+        self.set_kind(if on { ParaKind::ChapterTitle } else { ParaKind::Body });
     }
 }
 

@@ -12,7 +12,7 @@
 //! novel. Nor are colours the page could not show: ink near black is the story's ink, and colours
 //! too pale to read on white paper (a code editor's dark theme) are dropped.
 
-use crate::model::{Align, CONTENTS_CHAR, IMAGE_CHAR, ListKind, PAGE_BREAK, ParaAttrs, Style};
+use crate::model::{Align, CONTENTS_CHAR, IMAGE_CHAR, ListKind, MAX_LIST_INDENT, PAGE_BREAK, ParaAttrs, ParaKind, Style};
 
 /// How letters look, as far as Caprice keeps it.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -28,17 +28,24 @@ pub struct Look {
 pub enum Block {
     #[default]
     Body,
-    /// Any heading, of whatever level: a chapter title.
+    /// Top-level heading (`#` / `<h1>`): a chapter title.
+    Chapter,
+    /// Section heading (`##` / `<h2>`).
     Heading,
+    /// Smaller section heading (`###`+ / `<h3>`+).
+    Subheading,
     Bullet,
     Numbered,
+    Check,
+    Checked,
 }
 
-/// One paragraph read: what it is, its alignment, and its text in runs of one look.
+/// One paragraph read: what it is, its alignment, list nesting level, and its text in runs of one look.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Para {
     pub block: Block,
     pub align: Align,
+    pub indent: u8,
     pub runs: Vec<(String, Look)>,
 }
 
@@ -53,20 +60,27 @@ impl Para {
         let list = match self.block {
             Block::Bullet => ListKind::Bullet,
             Block::Numbered => ListKind::Numbered,
-            Block::Body | Block::Heading => ListKind::None,
+            Block::Check => ListKind::Check,
+            Block::Checked => ListKind::Checked,
+            Block::Body | Block::Chapter | Block::Heading | Block::Subheading => ListKind::None,
         };
-        let mut attrs = ParaAttrs { align: self.align, spacing, list, ..ParaAttrs::default() };
-        if self.block == Block::Heading {
-            attrs.set_chapter_title(true);
+        let indent = if list == ListKind::None { 0 } else { self.indent.min(MAX_LIST_INDENT) };
+        let mut attrs = ParaAttrs { align: self.align, spacing, list, indent, ..ParaAttrs::default() };
+        match self.block {
+            Block::Chapter => attrs.set_kind(ParaKind::ChapterTitle),
+            Block::Heading => attrs.set_kind(ParaKind::Heading),
+            Block::Subheading => attrs.set_kind(ParaKind::Subheading),
+            _ => {}
         }
         attrs
     }
 
-    /// The style of its letters in `look`: the font and size typing would have. A chapter title is
-    /// drawn bold and larger on top of its letters' own look, so its letters are not made bold too:
-    /// taking the title off then gives plain text back.
+    /// The style of its letters in `look`: the font and size typing would have. Headings and
+    /// chapter titles are drawn bold and larger on top of their letters' own look, so their
+    /// letters are not made bold too: turning them back to Body gives plain text back.
     pub fn letters(&self, typing: &Style, look: Look) -> Style {
-        let bold = look.bold && self.block != Block::Heading;
+        let heading = matches!(self.block, Block::Chapter | Block::Heading | Block::Subheading);
+        let bold = look.bold && !heading;
         let (italic, underline, color) = (look.italic, look.underline, look.color);
         Style { bold, italic, underline, color, image: 0, para: ParaAttrs::default(), ..typing.clone() }
     }
@@ -86,7 +100,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn text(&mut self, text: &str, look: Look, block: Block, align: Align) {
+    fn text(&mut self, text: &str, look: Look, block: Block, align: Align, indent: u8) {
         for c in text.chars() {
             // Page breaks are structure, and pictures and the old contents are Caprice's own (R8).
             if c == PAGE_BREAK || c == IMAGE_CHAR || c == CONTENTS_CHAR || (c.is_control() && c != '\t') {
@@ -94,7 +108,7 @@ impl Writer {
             }
             if !self.started {
                 self.started = true;
-                (self.cur.block, self.cur.align) = (block, align);
+                (self.cur.block, self.cur.align, self.cur.indent) = (block, align, indent);
             } else if let Some(before) = self.space.take() {
                 self.push(' ', before);
             }
@@ -129,9 +143,9 @@ impl Writer {
     }
 
     /// A paragraph ends here even if it is empty (a line break in an empty paragraph).
-    fn end_line(&mut self, block: Block, align: Align) {
+    fn end_line(&mut self, block: Block, align: Align, indent: u8) {
         if !self.started {
-            (self.started, self.cur.block, self.cur.align) = (true, block, align);
+            (self.started, self.cur.block, self.cur.align, self.cur.indent) = (true, block, align, indent);
         }
         self.end();
     }
@@ -139,7 +153,7 @@ impl Writer {
     /// A break between sections.
     fn rule(&mut self) {
         self.end();
-        self.text("* * *", Look::default(), Block::Body, Align::Center);
+        self.text("* * *", Look::default(), Block::Body, Align::Center, 0);
         self.end();
     }
 
@@ -160,23 +174,30 @@ impl Writer {
 
 /// Markdown read into paragraphs (CommonMark, with tables, task lists and struck-out text).
 pub fn from_markdown(md: &str) -> Vec<Para> {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut w = Writer::default();
     let (mut bold, mut italic, mut underline) = (0u32, 0u32, 0u32);
     let mut lists: Vec<Block> = Vec::new();
-    let (mut heading, mut code, mut picture) = (false, false, 0u32);
+    let mut heading: Option<Block> = None;
+    let mut task: Option<Block> = None;
+    let (mut code, mut picture) = (false, 0u32);
     for event in Parser::new_ext(md, options) {
         let look = Look { bold: bold > 0, italic: italic > 0, underline: underline > 0, color: None };
-        let block = if heading { Block::Heading } else { lists.last().copied().unwrap_or_default() };
+        let block = heading.or(task).or_else(|| lists.last().copied()).unwrap_or_default();
+        let indent = lists.len().saturating_sub(1).min(usize::from(MAX_LIST_INDENT)) as u8;
         match event {
-            Event::Start(Tag::Heading { .. }) => {
+            Event::Start(Tag::Heading { level, .. }) => {
                 w.end();
-                heading = true;
+                heading = Some(match level {
+                    HeadingLevel::H1 => Block::Chapter,
+                    HeadingLevel::H2 => Block::Heading,
+                    _ => Block::Subheading,
+                });
             }
             Event::End(TagEnd::Heading(_)) => {
                 w.end();
-                heading = false;
+                heading = None;
             }
             Event::Start(Tag::List(first)) => {
                 w.end();
@@ -186,6 +207,9 @@ pub fn from_markdown(md: &str) -> Vec<Para> {
                 w.end();
                 lists.pop();
             }
+            Event::TaskListMarker(checked) => {
+                task = Some(if checked { Block::Checked } else { Block::Check });
+            }
             Event::Start(Tag::CodeBlock(_)) => {
                 w.end();
                 code = true;
@@ -194,10 +218,18 @@ pub fn from_markdown(md: &str) -> Vec<Para> {
                 w.end();
                 code = false;
             }
-            Event::Start(Tag::Paragraph | Tag::Item | Tag::BlockQuote(_) | Tag::TableHead | Tag::TableRow)
-            | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::TableHead | TagEnd::TableRow)
+            Event::Start(Tag::Item) => {
+                w.end();
+                task = None;
+            }
+            Event::End(TagEnd::Item) => {
+                w.end();
+                task = None;
+            }
+            Event::Start(Tag::Paragraph | Tag::BlockQuote(_) | Tag::TableHead | Tag::TableRow)
+            | Event::End(TagEnd::Paragraph | TagEnd::BlockQuote(_) | TagEnd::TableHead | TagEnd::TableRow)
             | Event::HardBreak => w.end(),
-            Event::Start(Tag::TableCell) if w.started => w.text("\t", look, block, Align::Left),
+            Event::Start(Tag::TableCell) if w.started => w.text("\t", look, block, Align::Left, indent),
             Event::Start(Tag::Strong) => bold += 1,
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
@@ -213,12 +245,12 @@ pub fn from_markdown(md: &str) -> Vec<Para> {
                     if lines.peek().is_none() && line.is_empty() {
                         break;
                     }
-                    w.text(line, look, Block::Body, Align::Left);
-                    w.end_line(Block::Body, Align::Left);
+                    w.text(line, look, Block::Body, Align::Left, 0);
+                    w.end_line(Block::Body, Align::Left, 0);
                 }
             }
-            Event::Text(t) | Event::Code(t) => w.text(&t, look, block, Align::Left),
-            Event::SoftBreak => w.text(" ", look, block, Align::Left),
+            Event::Text(t) | Event::Code(t) => w.text(&t, look, block, Align::Left, indent),
+            Event::SoftBreak => w.text(" ", look, block, Align::Left, indent),
             Event::Rule => w.rule(),
             // Markdown has no underline: HTML's own tags for it are the way people write one.
             Event::InlineHtml(tag) => match tag.trim().to_ascii_lowercase().as_str() {
@@ -255,6 +287,7 @@ struct Open {
     /// A heading or a list item makes the paragraphs in it one (the innermost wins).
     block: Option<Block>,
     align: Option<Align>,
+    indent: Option<u8>,
     /// Hidden (`display:none`): its text is not pasted.
     hidden: bool,
     /// Its text keeps its spaces and lines.
@@ -305,6 +338,10 @@ impl HtmlReader {
         self.open.iter().rev().find_map(|o| o.align).unwrap_or_default()
     }
 
+    fn indent(&self) -> u8 {
+        self.open.iter().rev().find_map(|o| o.indent).unwrap_or(0)
+    }
+
     fn text(&mut self, raw: &str) {
         if raw.is_empty() {
             return;
@@ -317,13 +354,13 @@ impl HtmlReader {
         if self.open.iter().any(|o| o.hidden) {
             return;
         }
-        let (look, block, align) = (self.look(), self.block(), self.align());
+        let (look, block, align, indent) = (self.look(), self.block(), self.align(), self.indent());
         if self.open.iter().any(|o| o.pre) {
             let mut lines = text.split('\n').peekable();
             while let Some(line) = lines.next() {
-                self.w.text(line.trim_end_matches('\r'), look, block, align);
+                self.w.text(line.trim_end_matches('\r'), look, block, align, indent);
                 if lines.peek().is_some() {
-                    self.w.end_line(block, align);
+                    self.w.end_line(block, align, indent);
                 }
             }
             return;
@@ -334,7 +371,7 @@ impl HtmlReader {
                 self.w.soft_space(look);
             }
             if !word.is_empty() {
-                self.w.text(word, look, block, align);
+                self.w.text(word, look, block, align, indent);
             }
         }
     }
@@ -407,16 +444,25 @@ impl HtmlReader {
         }
         match name {
             "br" => {
-                let (block, align) = (self.block(), self.align());
-                self.w.end_line(block, align);
+                let (block, align, indent) = (self.block(), self.align(), self.indent());
+                self.w.end_line(block, align, indent);
                 return;
             }
             "hr" => return self.w.rule(),
+            // A checkbox inside a list item turns that item into a checklist entry.
+            "input" => {
+                let is_check = attrs.iter().any(|(k, v)| k == "type" && v.eq_ignore_ascii_case("checkbox"));
+                if is_check && let Some(o) = self.open.iter_mut().rev().find(|o| o.block.is_some()) {
+                    let checked = attrs.iter().any(|(k, _)| k == "checked");
+                    o.block = Some(if checked { Block::Checked } else { Block::Check });
+                }
+                return;
+            }
             // A cell after the first in a row is set apart by a tab.
             "td" | "th" => {
                 self.close_implied(&["td", "th"], &["tr", "table"]);
                 if self.w.started {
-                    self.w.text("\t", Look::default(), self.block(), self.align());
+                    self.w.text("\t", Look::default(), self.block(), self.align(), self.indent());
                 }
             }
             "li" => self.close_implied(&["li"], &["ul", "ol"]),
@@ -435,15 +481,20 @@ impl HtmlReader {
         let mut look = self.look();
         let mut block = None;
         let mut align = None;
+        let mut indent = None;
         let mut hidden = false;
         match name {
             "b" | "strong" | "th" => look.bold = true,
             "i" | "em" | "cite" | "dfn" | "var" => look.italic = true,
             "u" | "ins" => look.underline = true,
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => block = Some(Block::Heading),
+            "h1" => block = Some(Block::Chapter),
+            "h2" => block = Some(Block::Heading),
+            "h3" | "h4" | "h5" | "h6" => block = Some(Block::Subheading),
             "li" => {
                 let numbered = self.open.iter().rev().find(|o| o.name == "ul" || o.name == "ol").is_some_and(|o| o.name == "ol");
+                let depth = self.open.iter().filter(|o| o.name == "ul" || o.name == "ol").count();
                 block = Some(if numbered { Block::Numbered } else { Block::Bullet });
+                indent = Some(depth.saturating_sub(1).min(usize::from(MAX_LIST_INDENT)) as u8);
             }
             "center" => align = Some(Align::Center),
             _ => {}
@@ -457,7 +508,7 @@ impl HtmlReader {
                     }
                 }
                 // Word's title paragraph.
-                "class" if value.split_whitespace().any(|c| c.eq_ignore_ascii_case("MsoTitle")) => block = Some(Block::Heading),
+                "class" if value.split_whitespace().any(|c| c.eq_ignore_ascii_case("MsoTitle")) => block = Some(Block::Chapter),
                 "hidden" => hidden = true,
                 "style" => {
                     for decl in value.split(';') {
@@ -479,8 +530,13 @@ impl HtmlReader {
                             "display" => hidden |= v == "none",
                             "mso-hide" => hidden |= v == "all",
                             // Word's list items are paragraphs that say they are one; their marker,
-                            // read later, says which kind.
-                            "mso-list" if v != "ignore" && block.is_none() => block = Some(Block::Bullet),
+                            // read later, says which kind, and `levelN` gives the nesting level.
+                            "mso-list" if v != "ignore" && block.is_none() => {
+                                block = Some(Block::Bullet);
+                                if let Some(lvl) = v.split_whitespace().find_map(|w| w.strip_prefix("level")?.parse::<u8>().ok()) {
+                                    indent = Some(lvl.saturating_sub(1).min(MAX_LIST_INDENT));
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -489,7 +545,7 @@ impl HtmlReader {
             }
         }
         let pre = name == "pre" || name == "textarea";
-        self.open.push(Open { name: name.to_owned(), look, block, align, hidden, pre });
+        self.open.push(Open { name: name.to_owned(), look, block, align, indent, hidden, pre });
         if block_level {
             self.w.end();
         }
@@ -739,10 +795,30 @@ mod tests {
         assert_eq!(texts(&paras), ["The Inn", "It was late and quiet, code too.", "one", "two bold", "first", "second", "* * *", "End."]);
         let blocks: Vec<Block> = paras.iter().map(|p| p.block).collect();
         use Block::*;
-        assert_eq!(blocks, [Heading, Body, Bullet, Bullet, Numbered, Numbered, Body, Body]);
+        assert_eq!(blocks, [Chapter, Body, Bullet, Bullet, Numbered, Numbered, Body, Body]);
         assert_eq!(styled(&paras, |l| l.bold), "late|bold");
         assert_eq!(styled(&paras, |l| l.italic), "quiet");
         assert_eq!(paras[6].align, Align::Center, "a rule is a centred break");
+    }
+
+    #[test]
+    fn markdown_keeps_heading_levels_nested_lists_and_task_lists() {
+        let md = "# Title\n\n## Topics\n\n### Easy\n\n- outer\n  - nested\n- [ ] todo\n- [x] done\n";
+        let paras = from_markdown(md);
+        assert_eq!(texts(&paras), ["Title", "Topics", "Easy", "outer", "nested", "todo", "done"]);
+        use Block::*;
+        let blocks: Vec<(Block, u8)> = paras.iter().map(|p| (p.block, p.indent)).collect();
+        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
+    }
+
+    #[test]
+    fn html_keeps_heading_levels_nested_lists_and_checkboxes() {
+        let html = "<h1>Ch</h1><h2>Sec</h2><h3>Sub</h3><ul><li>top<ul><li>deep</li></ul></li><li><input type=\"checkbox\">todo</li><li><input type=\"checkbox\" checked>done</li></ul>";
+        let paras = from_html(html);
+        assert_eq!(texts(&paras), ["Ch", "Sec", "Sub", "top", "deep", "todo", "done"]);
+        use Block::*;
+        let blocks: Vec<(Block, u8)> = paras.iter().map(|p| (p.block, p.indent)).collect();
+        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
     }
 
     #[test]
@@ -776,7 +852,7 @@ mod tests {
         assert_eq!(texts(&paras), ["Chapter One", "It was very dark, and red.", "ink pale link", "one", "two", "first", "second", "<a> & café — —"]);
         use Block::*;
         let blocks: Vec<Block> = paras.iter().map(|p| p.block).collect();
-        assert_eq!(blocks, [Heading, Body, Body, Bullet, Bullet, Numbered, Numbered, Body]);
+        assert_eq!(blocks, [Chapter, Body, Body, Bullet, Bullet, Numbered, Numbered, Body]);
         assert_eq!(paras[1].align, Align::Center);
         assert_eq!(styled(&paras, |l| l.bold), "very");
         assert_eq!(styled(&paras, |l| l.italic), "dark");
@@ -803,7 +879,7 @@ mod tests {
         assert_eq!(texts(&paras), ["Title", "dot", "counted", "", "after"]);
         use Block::*;
         let blocks: Vec<Block> = paras.iter().map(|p| p.block).collect();
-        assert_eq!(blocks, [Heading, Bullet, Numbered, Body, Body]);
+        assert_eq!(blocks, [Chapter, Bullet, Numbered, Body, Body]);
     }
 
     #[test]
