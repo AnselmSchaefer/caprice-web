@@ -5012,6 +5012,42 @@ mod tests {
     }
 
     #[test]
+    fn the_paragraph_style_menu_keeps_every_choice_readable_and_aligned() {
+        let mut h = Harness::new();
+        in_the_theme(&mut h, theme::Theme::Reef, 1.0);
+        h.click_widget("Paragraph style");
+        h.frames(20, vec![], Modifiers::NONE);
+        let pal = theme::Theme::Reef.palette();
+        // Find each choice's painted text inside the open popup (below the toolbar).
+        let label_in_menu = |name: &str| {
+            h.painted
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == name && t.pos.y > 50.0 => {
+                        let color = t.galley.job.sections.first().map(|s| s.format.color).filter(|&c| c != egui::Color32::PLACEHOLDER).unwrap_or(t.override_text_color.unwrap_or(t.fallback_color));
+                        Some((t.visual_bounding_rect(), color))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no painted {name:?} in style menu"))
+        };
+        let (body_r, body_c) = label_in_menu("Body");
+        let (head_r, _) = label_in_menu("Heading");
+        let (sub_r, _) = label_in_menu("Subheading");
+        let (chap_r, _) = label_in_menu("Chapter");
+        // The selected choice ("Body") must have an accent fill behind its light `on_accent` text.
+        let has_accent_bg = h.painted.iter().any(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => r.fill == pal.accent && r.rect.contains(body_r.center()),
+            _ => false,
+        });
+        assert!(has_accent_bg || body_c == pal.text, "selected Body text {body_c:?} has no contrasting fill behind it");
+        // All four choices are left-aligned together.
+        for (name, r) in [("Heading", head_r), ("Subheading", sub_r), ("Chapter", chap_r)] {
+            assert!((r.left() - body_r.left()).abs() < 2.0, "{name} left {} != Body left {}", r.left(), body_r.left());
+        }
+    }
+
+    #[test]
     fn nested_lists_indent_with_tab_and_outdent_with_shift_tab_or_enter() {
         let mut h = Harness::new();
         let ctx = h.ctx.clone();

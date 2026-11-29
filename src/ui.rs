@@ -1338,25 +1338,39 @@ impl App {
         ui.painter().line_segment([pos2(c.x - 3.0, c.y - 1.5), pos2(c.x, c.y + 2.0)], s);
         ui.painter().line_segment([pos2(c.x, c.y + 2.0), pos2(c.x + 3.0, c.y - 1.5)], s);
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_min_width(180.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             let choices = [
-                (ParaKind::Body, 13.0, false, "Ctrl+Alt+0", "Ordinary text"),
+                (ParaKind::Body, 13.0_f32, false, "Ctrl+Alt+0", "Ordinary text"),
                 (ParaKind::Heading, 16.0, true, "Ctrl+Alt+1", "Section heading"),
                 (ParaKind::Subheading, 14.0, true, "Ctrl+Alt+2", "Smaller section heading"),
                 (ParaKind::ChapterTitle, 17.5, true, "", "Chapter title: starts a new chapter"),
             ];
             for (kind, sz, bold, shortcut, tip) in choices {
-                let mut label = egui::RichText::new(kind.name()).size(sz);
-                if bold {
-                    label = label.strong();
-                }
-                let mut btn = egui::Button::new(label).selected(attrs.kind == kind).frame(false);
-                if !shortcut.is_empty() {
-                    btn = btn.shortcut_text(shortcut);
-                }
-                let item = ui.add_sized([ui.available_width(), (sz + 12.0).max(28.0)], btn).on_hover_text(tip);
+                let selected = attrs.kind == kind;
+                let (row, item) = ui.allocate_exact_size(vec2(188.0, (sz + 12.0).max(28.0)), Sense::click());
                 item.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, kind.name()));
-                if item.clicked() {
+                let fill = if selected {
+                    Some(pal().accent)
+                } else if item.hovered() {
+                    Some(pal().btn_hover)
+                } else {
+                    None
+                };
+                if let Some(fill) = fill {
+                    ui.painter().rect_filled(row, 6.0, fill);
+                }
+                let ink = if selected { pal().on_accent } else { pal().text };
+                let dim = if selected { pal().on_accent.gamma_multiply(0.8) } else { pal().text_dim };
+                let mut text = egui::RichText::new(kind.name()).size(sz).color(ink);
+                if bold {
+                    text = text.strong();
+                }
+                let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+                ui.painter().galley(pos2(row.left() + 8.0, row.center().y - galley.size().y / 2.0), galley, ink);
+                if !shortcut.is_empty() {
+                    ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, shortcut, FontId::proportional(12.0), dim);
+                }
+                if item.on_hover_text(tip).clicked() {
                     *para_change = Some(ParaChange::Kind(kind));
                     ui.close();
                 }
