@@ -20,7 +20,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Clippy warnings there are already; more fails the run (CLAUDE.md, "Done means").
+  # Clippy warnings there are already; more fails the run (AGENTS.md, "Done means").
   CLIPPY_WARNINGS_ALLOWED: 15
 
 jobs:
