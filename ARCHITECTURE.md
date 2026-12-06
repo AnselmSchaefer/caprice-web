@@ -1941,8 +1941,18 @@ a static file, served without it (`run_worker_first: ["/api/*"]`). Plan and reas
 In the app (`cloud.rs`) **the shelf is where a story is; online is a copy, and no words are lost.**
 
 - **Nothing is sent unless the writer signed in here**: at start the app asks `/api/me` only if
-  `cloud.json` says a sign-in was begun, or who was signed in. The session cookie is HttpOnly, so
-  the page cannot see it; `cloud.json` is how it knows to ask. Signing out forgets `cloud.json`.
+  `cloud.json` says a sign-in was begun, or who was signed in, or the server's note says this
+  browser is signed in (`Server::signed_in_here`). The session cookie is HttpOnly, so the page
+  cannot see it; beside it the Worker sets `__Host-caprice-in=1`, which the page can read and
+  which holds nothing else. It lives as long as the session, and goes on signing out and with the
+  first 401 once the session has run out, so a signed-out browser stops asking. `cloud.json`
+  alone is not enough: Ladybird keeps IndexedDB in memory only, and loses it on the way back from
+  Google (the page's `Cross-Origin-Opener-Policy` starts it afresh) and whenever it is closed.
+  Signing out forgets `cloud.json`. The page leaves for a sign-in (`platform::go_to`) only once
+  IndexedDB has every write asked for before (`fs::settled`), as `reload` does: the story was
+  saved and the sign-in begun just before. Tests: `a_browser_that_forgets_its_files_still_finds_the_writer_signed_in`;
+  in `api.test.mjs`, "signed in, the page can read that it is, and nothing more", "a session
+  run out takes the page's note of it along", "signing out clears the session".
 - **Signed in stays signed in when the server cannot be reached; online backup is off, and
   says so.** With no network, a limit (the day's requests used up, R34) or a fault of the
   server's, the writer still sees their name and writes and begins stories as ever; only nothing
@@ -3528,4 +3538,9 @@ result sent back, a stand-in answer in `api.test.mjs` and in `cloud::stand_in` (
   only when asked (Insert › Paste as Markdown): a star in prose is not emphasis. A PDF puts only
   plain text on the clipboard; nothing is recovered from it (R37).
 - **No `.docx` import.** Export only.
+- **2026-12-06 — The server tells the page it is signed in, in a cookie it can read.** Signed in
+  with Google in Ladybird, Caprice did not know: its note in `cloud.json` was in IndexedDB, which
+  Ladybird keeps only in memory. A hint in `localStorage` would have worked there too, but it
+  is written by the page before it leaves and can fall out of step with the session; the cookie
+  is set and taken away by the Worker with the session itself (R33).
 - **Contents heading is "Contents"** (English), in the app and in Word.
