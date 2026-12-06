@@ -10816,6 +10816,42 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_browser_that_forgets_its_files_still_finds_the_writer_signed_in() {
+        let dir = test_dir("online-forgetful");
+        let server = std::rc::Rc::new(cloud::stand_in::StandIn::default());
+        server.0.borrow_mut().providers = vec!["google".into()];
+        // Ladybird keeps IndexedDB only in memory: back from Google, and after it is closed, the
+        // shelf is empty and `cloud.json` gone. The server's note in a cookie is still there.
+        let start = |server: &std::rc::Rc<cloud::stand_in::StandIn>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut h = started_without_a_file(&dir);
+            h.app.shelf.dir = Some(dir.clone());
+            h.app.cloud = cloud::Cloud::with(Some(server.clone()), Some(dir.join("cloud.json")));
+            h.app.cloud.clock = Some(1000.0);
+            h.frames(12, vec![], Modifiers::NONE);
+            h
+        };
+        server.0.borrow_mut().signed_in = Some(("Ada Lovelace".into(), "ada".into()));
+        server.0.borrow_mut().noted = true;
+        for _ in 0..2 {
+            let h = start(&server);
+            assert_eq!(h.app.cloud.who.as_ref().map(|w| w.name.as_str()), Some("Ada Lovelace"), "signed in, as the server says");
+            assert!(h.painted_texts().contains("Your stories are kept online too, as Ada Lovelace."), "{}", h.painted_texts());
+        }
+
+        // The session runs out: asked once more, the server takes its note away, and then nothing is sent.
+        server.0.borrow_mut().signed_in = None;
+        let mut h = start(&server);
+        assert!(h.app.cloud.who.is_none());
+        assert!(h.labels().contains("Sign in with Google"), "signing in is offered again");
+        server.0.borrow_mut().asked.clear();
+        let _h = start(&server);
+        assert!(server.0.borrow().asked.is_empty(), "signed out, nothing is sent: {:?}", server.0.borrow().asked);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The Scene menu's "Describe the scene", the description typed, and Draw, then frames until
     /// the painting is over.
     fn describe_scene(h: &mut Harness, what: &str) {

@@ -214,6 +214,26 @@ test("the session cookie is out of reach of scripts and other sites", async t =>
   for (const part of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"]) assert.ok(set.includes(part), part);
 });
 
+test("signed in, the page can read that it is, and nothing more", async t => {
+  const mf = await start(t);
+  const { back, session } = await signIn(mf);
+  const set = back.headers.getSetCookie().find(c => c.startsWith("__Host-caprice-in="));
+  assert.ok(set, "the page is told it is signed in");
+  assert.ok(set.startsWith("__Host-caprice-in=1;"), "it holds nothing but that");
+  for (const part of ["Secure", "SameSite=Lax", "Path=/", `Max-Age=${30 * 86400}`]) assert.ok(set.includes(part), part);
+  assert.ok(!set.includes("HttpOnly"), "scripts can read it");
+  assert.notEqual(session.split("=")[1], "1", "the session itself stays out of reach");
+});
+
+test("a session run out takes the page's note of it along", async t => {
+  const mf = await start(t);
+  const me = await mf.dispatchFetch(`${SITE}/api/me`, { headers: { "X-Caprice": "1", Cookie: "__Host-caprice-in=1" } });
+  assert.equal(me.status, 401);
+  assert.ok(me.headers.getSetCookie().some(c => c.startsWith("__Host-caprice-in=;") && c.includes("Max-Age=0")));
+  const quiet = await mf.dispatchFetch(`${SITE}/api/me`, { headers: { "X-Caprice": "1" } });
+  assert.deepEqual(quiet.headers.getSetCookie(), [], "with no note, nothing is set");
+});
+
 test("a sign-in not started here is refused", async t => {
   const mf = await start(t);
   const begun = await mf.dispatchFetch(`${SITE}/api/login/google`, { redirect: "manual" });
@@ -223,6 +243,7 @@ test("a sign-in not started here is refused", async t => {
   });
   assert.equal(forged.status, 400);
   assert.equal(cookie(forged, "__Host-caprice"), undefined);
+  assert.equal(cookie(forged, "__Host-caprice-in"), undefined);
   const without = await mf.dispatchFetch(`${SITE}/api/callback/google?code=who:1:Eve&state=x`, { redirect: "manual" });
   assert.equal(without.status, 400);
 });
@@ -501,6 +522,7 @@ test("signing out clears the session", async t => {
   const out = await api("/api/logout", { method: "POST" });
   assert.equal(out.status, 204);
   assert.ok(out.headers.getSetCookie().some(c => c.startsWith("__Host-caprice=;") && c.includes("Max-Age=0")));
+  assert.ok(out.headers.getSetCookie().some(c => c.startsWith("__Host-caprice-in=;") && c.includes("Max-Age=0")), "and the page's note of it");
 });
 
 const paint = (api, prompt = "<scene>\nA lighthouse at dusk\n</scene>\n\nPaint one illustration of this scene") =>

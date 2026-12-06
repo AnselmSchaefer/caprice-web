@@ -17,6 +17,10 @@ export { Ledger, StoryRoom };
 
 const SESSION = "__Host-caprice";
 const SIGNING_IN = "__Host-caprice-signin";
+// Beside the session, a cookie the page can read, holding nothing but that it is signed in: the app
+// asks who only when it knows a sign-in happened, and a browser that forgets IndexedDB on the way
+// back from Google (Ladybird) forgets the app's own note of it. It lives as long as the session.
+const SIGNED_IN = "__Host-caprice-in";
 const DAY = 86_400_000;
 const STORY_ID = /^[0-9a-z-]{1,64}$/;
 // The start of every .caprice file: an object whose first field is its format's version.
@@ -86,13 +90,16 @@ async function route(request, env) {
 
   if (path === "/api/logout") {
     if (method !== "POST") return text(405, "POST only");
-    return new Response(null, { status: 204, headers: { "Set-Cookie": clear(SESSION) } });
+    const headers = new Headers();
+    for (const c of [clear(SESSION), clear(SIGNED_IN)]) headers.append("Set-Cookie", c);
+    return new Response(null, { status: 204, headers });
   }
   // The ways to sign in that are set up, so the app offers only those.
   if (path === "/api/providers") return json(Object.keys(PROVIDERS).filter(p => PROVIDERS[p].id(env) && PROVIDERS[p].secret(env)));
 
   const session = await opened(request, SESSION, env);
-  if (!session) return text(401, "Not signed in");
+  // A session run out takes the page's note of it along, so the app stops asking.
+  if (!session) return text(401, "Not signed in", sent(request, SIGNED_IN) ? { "Set-Cookie": clear(SIGNED_IN) } : {});
   // The user's id is no secret of theirs (a hash), and tells the app when someone else signs in.
   if (path === "/api/me") return json({ name: session.n, provider: session.p, user: session.u, ...(isOwner(env, session.u) ? { owner: true } : {}) });
   if (!session.k) return signedIn(request, env, url, session);
@@ -494,7 +501,7 @@ async function callback(provider, url, request, env) {
   }
   const name = who.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 60);
   const session = await sealed({ u: user, n: name, p: provider, x: Date.now() + 30 * DAY, ...(unrecorded ? { k: 1 } : {}) }, env);
-  return home([set(SESSION, session, 30 * DAY / 1000), clear(SIGNING_IN)]);
+  return home([set(SESSION, session, 30 * DAY / 1000), readable(SIGNED_IN, "1", 30 * DAY / 1000), clear(SIGNING_IN)]);
 }
 
 function home(cookies) {
@@ -506,6 +513,9 @@ function home(cookies) {
 // Cookies the page's scripts cannot read, sent to this site only, and over HTTPS only.
 const set = (name, value, seconds) => `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${seconds}`;
 const clear = name => set(name, "", 0);
+// The one cookie the page's scripts may read (`SIGNED_IN`): it says nothing a script could misuse.
+const readable = (name, value, seconds) => `${name}=${value}; Path=/; Secure; SameSite=Lax; Max-Age=${seconds}`;
+const sent = (request, name) => (request.headers.get("Cookie") ?? "").split(";").some(c => c.trim().startsWith(`${name}=`));
 
 // A cookie's value: what it holds, then its HMAC with SESSION_SECRET. Without a long enough
 // secret nothing can be signed or opened, and the request fails rather than trusts.

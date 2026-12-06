@@ -47,6 +47,9 @@ pub trait Server {
     fn online(&self) -> bool;
     /// Leave the page for a path on the server: signing in, which comes back to the page.
     fn go_to(&self, path: &str);
+    /// Whether the server noted that this browser is signed in, where the page can read it: the
+    /// app's own note (`cloud.json`) is lost in a browser that forgets IndexedDB.
+    fn signed_in_here(&self) -> bool;
     /// Into a story's room, where the devices it is open on meet (R34).
     fn live(&self, path: &str, wake: Waker) -> Box<dyn LiveSocket>;
 }
@@ -70,6 +73,10 @@ impl Server for Page {
 
     fn go_to(&self, path: &str) {
         crate::platform::go_to(path);
+    }
+
+    fn signed_in_here(&self) -> bool {
+        crate::platform::signed_in_here()
     }
 
     fn live(&self, path: &str, wake: Waker) -> Box<dyn LiveSocket> {
@@ -706,7 +713,8 @@ impl App {
         if !cloud.begun && cloud.now() >= cloud.paused_until {
             cloud.begun = true;
             // Only someone who signed in here is asked about: otherwise nothing is sent at all.
-            if cloud.kept.signing_in || !cloud.kept.user.is_empty() {
+            let signed_in_here = cloud.server.as_ref().is_some_and(|s| s.signed_in_here());
+            if cloud.kept.signing_in || !cloud.kept.user.is_empty() || signed_in_here {
                 cloud.send(Asking::Me, Cloud::get("/api/me"));
             }
         }
@@ -1306,6 +1314,9 @@ pub mod stand_in {
         /// Every request, as "GET /api/me".
         pub asked: Vec<String>,
         pub went_to: Vec<String>,
+        /// The server's note, in a cookie the page can read, that this browser is signed in: set
+        /// on signing in, taken away on signing out and when the session has run out.
+        pub noted: bool,
         /// An answer to give every story request instead: its status, Retry-After, and what it says.
         pub refuse: Option<(u16, u32, String)>,
         /// No network: every request goes unanswered (status 0), as the page's `send` gives it, and
@@ -1445,9 +1456,13 @@ pub mod stand_in {
             }
             if r.path == "/api/logout" {
                 o.signed_in = None;
+                o.noted = false;
                 return status(204);
             }
-            let Some((name, user)) = o.signed_in.clone() else { return status(401) };
+            let Some((name, user)) = o.signed_in.clone() else {
+                o.noted = false;
+                return status(401);
+            };
             if r.path == "/api/me" {
                 let owner = o.owner;
                 return json(serde_json::json!({ "name": name, "provider": "google", "user": user, "owner": owner }));
@@ -1640,6 +1655,10 @@ pub mod stand_in {
 
         fn go_to(&self, path: &str) {
             self.0.borrow_mut().went_to.push(path.into());
+        }
+
+        fn signed_in_here(&self) -> bool {
+            self.0.borrow().noted
         }
 
         fn live(&self, path: &str, _wake: Waker) -> Box<dyn LiveSocket> {

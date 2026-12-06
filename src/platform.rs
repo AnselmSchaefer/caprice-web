@@ -566,11 +566,25 @@ pub fn device_name() -> String {
 }
 
 /// In the browser: leave the page for `path` on its own server (signing in, which comes back).
+/// Only once IndexedDB has every file written before, as with `reload`: the story was saved, and
+/// `cloud.json` told that a sign-in was begun, just before.
 #[cfg(target_arch = "wasm32")]
 pub fn go_to(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().assign(path);
-    }
+    let path = path.to_owned();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(fs::settled()).await;
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().assign(&path);
+        }
+    });
+}
+
+/// In the browser: whether the server left its note that this browser is signed in, a cookie the
+/// page can read (`web/api/worker.js`). It outlasts `cloud.json` where IndexedDB does not last:
+/// Ladybird forgets it on the way back from Google, and whenever it is closed.
+#[cfg(target_arch = "wasm32")]
+pub fn signed_in_here() -> bool {
+    browser::signed_in_here()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -688,6 +702,10 @@ mod browser {
             })();
         }
         export function online() { return navigator.onLine; }
+        // The server's note that this browser is signed in (`signed_in_here`).
+        export function signed_in_here() {
+            return document.cookie.split(";").some(c => c.trim().startsWith("__Host-caprice-in="));
+        }
         // A file from where the page came from. A request that has gone quiet for ten seconds,
         // before its answer or within it, is given up and asked again, three times in all; one that
         // is slow but moving is waited for. On a connection that had stalled (a hall's Wi-Fi) a font
@@ -833,6 +851,7 @@ mod browser {
             heard: Option<js_sys::Function>,
         ) -> js_sys::Promise;
         pub fn online() -> bool;
+        pub fn signed_in_here() -> bool;
     }
 
     /// Send a request to the page's own server (`platform::send`); the request is made before this
