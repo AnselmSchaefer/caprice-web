@@ -149,12 +149,15 @@ the caret's page.
 ### R2 — A paragraph is formatted by its terminator, so an edit reaches back to its start
 
 `\n` (or `\u{c}`, a hard page break) ends a paragraph and carries its `ParaAttrs` (alignment, line
-spacing, list, list indent `0..=MAX_LIST_INDENT`, paragraph kind: `Body`, `ChapterTitle`, `Heading`,
-`Subheading`). Changing or moving that terminator reformats the **whole** paragraph,
+spacing, list, list indent `0..=MAX_LIST_INDENT`, paragraph kind: `Body` / Normal text, `Title`,
+`Subtitle`, `ChapterTitle`, `Heading` / Heading 1, `Subheading` / Heading 2, `Heading3` / Heading 3).
+Changing or moving that terminator reformats the **whole** paragraph,
 including the part on earlier pages. Only `ChapterTitle` starts a chapter (contents, drop caps,
-magic themes); `Heading` and `Subheading` are left-aligned section headings with `space_before`
-breathing room (collapsed at the top of a page, in both `paginate.rs` and `layout.rs` so R3 and R4
-hold). Checklists (`ListKind::Check` / `Checked`) draw vector checkboxes through `PageLayout::ink`
+magic themes); `Title` and `Subtitle` are non-bold document headings; `Heading`, `Subheading` and
+`Heading3` are bold left-aligned section headings with `space_before` breathing room (collapsed at
+the top of a page, in both `paginate.rs` and `layout.rs` so R3 and R4 hold); `Subtitle` and
+`Heading3` use muted grey ink on paper when their characters have no explicit colour (`default_color`).
+Checklists (`ListKind::Check` / `Checked`) draw vector checkboxes through `PageLayout::ink`
 (so screen, book turns and print match) and toggle via `Edit::Restyle` on click/tap.
 
 - `paginate_after` therefore starts at the page where the edited paragraph **begins**, not where
@@ -353,8 +356,9 @@ paginating).
 ### R10 — Word export maps the model, not the pixels
 
 Word lays the document out again by its own rules, so `export.rs` maps Caprice's model onto Word's
-(table in its module comment): chapter titles → Heading 1, section headings/subheadings → Heading 2
-and Heading 3 (with `w:before` spacing), nested lists (`ilvl` 0..=3) and checklists (`☐`/`☑` with
+(table in its module comment): `Title` and `Subtitle` → Word's built-in `Title` and `Subtitle` styles,
+chapter titles → Heading 1, section headings 1–3 (`Heading`, `Subheading`, `Heading3`) → Heading 2,
+Heading 3 and Heading 4 (with `w:before` spacing and muted `default_color` where set), nested lists (`ilvl` 0..=3) and checklists (`☐`/`☑` with
 `<w:strike/>` on checked runs) → multilevel `numbering.xml`, drop caps → Word drop caps, contents →
 a `TOC` field (Caprice's page numbers are only its cached result, and Word updates them on opening).
 
@@ -2999,11 +3003,12 @@ reads it into `Para`s, and `App::paste_formatted` puts them in. Insert › Paste
 the clipboard's text (`platform::read_clipboard`) as Markdown into the same `Para`s. Without HTML,
 a paste is plain text in the typing style, as before.
 
-- **Only what Caprice has is kept**: every heading is a chapter title (`set_chapter_title`, so
-  centred), list items are bullets or numbered, alignment, and the letters' bold, italic,
-  underline and colour. Font and size are the typing style's, and line spacing the paragraph's
-  where it is pasted (§7). A chapter title's letters are not made bold: it is drawn bold already,
-  and taking the title off gives plain text back. Colour near black is the ink; colours too pale
+- **Only what Caprice has is kept**: `h1`/`#` is a chapter title (centred), `h2`/`##`, `h3`/`###`
+  and `h4`–`h6`/`####`+ are Heading 1–3, Word's `MsoTitle`/`MsoSubtitle` are Title and Subtitle,
+  list items are bullets, numbered or checklists (nested up to 4 levels), alignment, and the letters'
+  bold, italic, underline and colour. Font and size are the typing style's, and line spacing the paragraph's
+  where it is pasted (§7). Bold heading kinds' letters are not made bold too: they are drawn bold already,
+  and taking the style off gives plain text back. Colour near black is the ink; colours too pale
   for white paper are dropped.
 - **A pasted paragraph's format goes only onto a paragraph made of pasted text alone**, as the
   brush's does (R25): the first pasted paragraph joins the text before the caret and its mark

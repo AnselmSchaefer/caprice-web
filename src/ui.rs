@@ -1331,7 +1331,7 @@ impl App {
         let fill = if active { pal().accent } else if resp.hovered() || open { pal().btn_hover } else { pal().btn };
         let ink = if active { pal().on_accent } else { pal().text };
         ui.painter().rect_filled(rect, 8.0, fill);
-        let short = if attrs.kind == ParaKind::Subheading { "Subhead" } else { attrs.kind.name() };
+        let short = attrs.kind.short_name();
         ui.painter().text(pos2(rect.left() + 7.0, rect.center().y), egui::Align2::LEFT_CENTER, short, FontId::proportional(12.0), ink);
         let c = pos2(rect.right() - 8.5, rect.center().y);
         let s = Stroke::new(1.5, ink);
@@ -1340,14 +1340,20 @@ impl App {
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let choices = [
-                (ParaKind::Body, 13.0_f32, false, "Ctrl+Alt+0", "Ordinary text"),
-                (ParaKind::Heading, 16.0, true, "Ctrl+Alt+1", "Section heading"),
-                (ParaKind::Subheading, 14.0, true, "Ctrl+Alt+2", "Smaller section heading"),
-                (ParaKind::ChapterTitle, 17.5, true, "", "Chapter title: starts a new chapter"),
+                (ParaKind::Body, 13.0_f32, false, false, "Ctrl+Alt+0", "Normal body text"),
+                (ParaKind::Title, 21.0, false, false, "", "Document title"),
+                (ParaKind::Subtitle, 15.0, false, true, "", "Document subtitle"),
+                (ParaKind::Heading, 17.5, true, false, "Ctrl+Alt+1", "Section heading"),
+                (ParaKind::Subheading, 15.0, true, false, "Ctrl+Alt+2", "Subsection heading"),
+                (ParaKind::Heading3, 13.5, true, true, "Ctrl+Alt+3", "Smaller section heading"),
+                (ParaKind::ChapterTitle, 16.5, true, false, "", "Chapter title: starts a new chapter"),
             ];
-            for (kind, sz, bold, shortcut, tip) in choices {
+            for (kind, sz, bold, muted, shortcut, tip) in choices {
+                if kind == ParaKind::ChapterTitle {
+                    ui.separator();
+                }
                 let selected = attrs.kind == kind;
-                let (row, item) = ui.allocate_exact_size(vec2(188.0, (sz + 12.0).max(28.0)), Sense::click());
+                let (row, item) = ui.allocate_exact_size(vec2(204.0, (sz + 12.0).max(28.0)), Sense::click());
                 item.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, kind.name()));
                 let fill = if selected {
                     Some(pal().accent)
@@ -1359,7 +1365,13 @@ impl App {
                 if let Some(fill) = fill {
                     ui.painter().rect_filled(row, 6.0, fill);
                 }
-                let ink = if selected { pal().on_accent } else { pal().text };
+                let ink = if selected {
+                    pal().on_accent
+                } else if muted {
+                    pal().text_dim
+                } else {
+                    pal().text
+                };
                 let dim = if selected { pal().on_accent.gamma_multiply(0.8) } else { pal().text_dim };
                 let mut text = egui::RichText::new(kind.name()).size(sz).color(ink);
                 if bold {
@@ -1377,7 +1389,7 @@ impl App {
             }
         });
         if !open {
-            resp.on_hover_text("Paragraph style: Body, Heading, Subheading, Chapter");
+            resp.on_hover_text("Paragraph style: Normal text, Title, Subtitle, Heading 1-3, Chapter");
         }
     }
 

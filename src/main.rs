@@ -3058,7 +3058,8 @@ mod tests {
             self.frames(2, vec![], Modifiers::NONE);
         }
 
-        /// Pick a paragraph style ("Body", "Heading", "Subheading", "Chapter") from the style menu.
+        /// Pick a paragraph style ("Normal text", "Title", "Subtitle", "Heading 1", "Heading 2",
+        /// "Heading 3", "Chapter") from the style menu.
         fn pick_style(&mut self, style: &str) {
             self.click_widget("Paragraph style");
             self.click_widget(style);
@@ -4970,34 +4971,59 @@ mod tests {
         let mut h = Harness::new();
         let ctx = h.ctx.clone();
         h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("Book Title");
+        h.pick_style("Title");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Title);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).align, model::Align::Left);
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body, "Enter after Title drops to Normal text");
+        h.type_text("A short subtitle");
+        h.pick_style("Subtitle");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Subtitle);
+        h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Rust or RIP");
         h.pick_style("Chapter");
         h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Topics:");
-        h.pick_style("Heading");
+        h.pick_style("Heading 1");
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Heading);
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).align, model::Align::Left);
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body, "Enter after Heading drops to Body");
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body, "Enter after Heading 1 drops to Normal text");
         h.type_text("Easy:");
         h.key(Key::Num2, Modifiers::COMMAND | Modifiers::ALT);
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Subheading);
         h.key(Key::Enter, Modifiers::NONE);
+        h.type_text("Details:");
+        h.key(Key::Num3, Modifiers::COMMAND | Modifiers::ALT);
+        assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Heading3);
+        h.key(Key::Enter, Modifiers::NONE);
         h.type_text("Closures");
         assert_eq!(h.app.doc.para_attrs_at(h.app.caret).kind, model::ParaKind::Body);
 
-        // Only Chapter starts a chapter in the contents; Heading and Subheading do not.
+        // Only Chapter starts a chapter in the contents; Title, Subtitle and Heading 1-3 do not.
         let titles: Vec<String> = h.app.doc.chapters(false).into_iter().map(|e| e.title).collect();
         assert_eq!(titles, ["Rust or RIP"]);
 
-        // Visual hierarchy: Chapter > Heading > Subheading > Body, and headings get breathing room above them.
+        // Visual hierarchy: Title > Chapter > Heading 1 > Heading 2 > Heading 3 > Normal text,
+        // Subtitle sits between Heading 1 and Heading 2, and section headings get breathing room above them.
         let layout = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
-        assert!(layout.paras[0].height > layout.paras[1].height);
-        assert!(layout.paras[1].height > layout.paras[2].height);
-        assert!(layout.paras[2].height > layout.paras[3].height);
-        let gap_before_heading = layout.paras[1].y - (layout.paras[0].y + layout.paras[0].height);
-        let gap_before_sub = layout.paras[2].y - (layout.paras[1].y + layout.paras[1].height);
-        assert!(gap_before_heading > 5.0 && gap_before_sub > 3.0, "gaps: {gap_before_heading}, {gap_before_sub}");
+        assert!(layout.paras[0].height > layout.paras[2].height, "Title > Chapter");
+        assert!(layout.paras[2].height > layout.paras[3].height, "Chapter > Heading 1");
+        assert!(layout.paras[3].height > layout.paras[1].height, "Heading 1 > Subtitle");
+        assert!(layout.paras[3].height > layout.paras[4].height, "Heading 1 > Heading 2");
+        assert!(layout.paras[4].height > layout.paras[5].height, "Heading 2 > Heading 3");
+        assert!(layout.paras[5].height > layout.paras[6].height, "Heading 3 > Normal text");
+        let gap_h1 = layout.paras[3].y - (layout.paras[2].y + layout.paras[2].height);
+        let gap_h2 = layout.paras[4].y - (layout.paras[3].y + layout.paras[3].height);
+        let gap_h3 = layout.paras[5].y - (layout.paras[4].y + layout.paras[4].height);
+        assert!(gap_h1 > gap_h2 && gap_h2 > gap_h3 && gap_h3 > 2.0, "gaps: {gap_h1}, {gap_h2}, {gap_h3}");
+
+        // Subtitle and Heading 3 render with muted grey ink when no explicit character colour is set.
+        let para_color = |i: usize| layout.paras[i].galley.job.sections[0].format.color;
+        assert_eq!(para_color(1), egui::Color32::from_rgb(102, 102, 102));
+        assert_eq!(para_color(5), egui::Color32::from_rgb(67, 67, 67));
+        assert_eq!(para_color(0), theme::INK);
 
         // Zoom invariance (R4) and incremental == full pagination (R3).
         let at_one = layout.height;
@@ -5031,20 +5057,27 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("no painted {name:?} in style menu"))
         };
-        let (body_r, body_c) = label_in_menu("Body");
-        let (head_r, _) = label_in_menu("Heading");
-        let (sub_r, _) = label_in_menu("Subheading");
+        let (body_r, body_c) = label_in_menu("Normal text");
+        let (title_r, _) = label_in_menu("Title");
+        let (sub_r, _) = label_in_menu("Subtitle");
+        let (h1_r, _) = label_in_menu("Heading 1");
+        let (h2_r, _) = label_in_menu("Heading 2");
+        let (h3_r, _) = label_in_menu("Heading 3");
         let (chap_r, _) = label_in_menu("Chapter");
-        // The selected choice ("Body") must have an accent fill behind its light `on_accent` text.
+        // The selected choice ("Normal text") must have an accent fill behind its light `on_accent` text.
         let has_accent_bg = h.painted.iter().any(|cs| match &cs.shape {
             egui::Shape::Rect(r) => r.fill == pal.accent && r.rect.contains(body_r.center()),
             _ => false,
         });
-        assert!(has_accent_bg || body_c == pal.text, "selected Body text {body_c:?} has no contrasting fill behind it");
-        // All four choices are left-aligned together.
-        for (name, r) in [("Heading", head_r), ("Subheading", sub_r), ("Chapter", chap_r)] {
-            assert!((r.left() - body_r.left()).abs() < 2.0, "{name} left {} != Body left {}", r.left(), body_r.left());
+        assert!(has_accent_bg || body_c == pal.text, "selected Normal text {body_c:?} has no contrasting fill behind it");
+        // All seven choices are left-aligned together in descending menu order.
+        let mut prev_y = body_r.center().y;
+        for (name, r) in [("Title", title_r), ("Subtitle", sub_r), ("Heading 1", h1_r), ("Heading 2", h2_r), ("Heading 3", h3_r), ("Chapter", chap_r)] {
+            assert!((r.left() - body_r.left()).abs() < 2.0, "{name} left {} != Normal text left {}", r.left(), body_r.left());
+            assert!(r.center().y > prev_y, "{name} should appear below the previous choice");
+            prev_y = r.center().y;
         }
+        assert!(h.missing_glyphs().is_empty(), "no missing glyphs in style menu: {:?}", h.missing_glyphs());
     }
 
     #[test]
@@ -9544,7 +9577,7 @@ mod tests {
         let at = h.app.doc.chapters(false)[1].at;
         let ctx = h.ctx.clone();
         h.app.set_caret(&ctx, at, false);
-        h.pick_style("Body");
+        h.pick_style("Normal text");
         assert_eq!(h.app.doc.chapters(false).len(), 2);
         h.frames((eggs::LAUNCH * 60.0) as usize + 300, vec![], Modifiers::NONE);
     }

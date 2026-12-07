@@ -28,12 +28,18 @@ pub struct Look {
 pub enum Block {
     #[default]
     Body,
+    /// Document title (`MsoTitle`).
+    Title,
+    /// Document subtitle (`MsoSubtitle`).
+    Subtitle,
     /// Top-level heading (`#` / `<h1>`): a chapter title.
     Chapter,
-    /// Section heading (`##` / `<h2>`).
+    /// Heading 1 (`##` / `<h2>`).
     Heading,
-    /// Smaller section heading (`###`+ / `<h3>`+).
+    /// Heading 2 (`###` / `<h3>`).
     Subheading,
+    /// Heading 3 (`####`+ / `<h4>`+).
+    Heading3,
     Bullet,
     Numbered,
     Check,
@@ -62,14 +68,17 @@ impl Para {
             Block::Numbered => ListKind::Numbered,
             Block::Check => ListKind::Check,
             Block::Checked => ListKind::Checked,
-            Block::Body | Block::Chapter | Block::Heading | Block::Subheading => ListKind::None,
+            Block::Body | Block::Title | Block::Subtitle | Block::Chapter | Block::Heading | Block::Subheading | Block::Heading3 => ListKind::None,
         };
         let indent = if list == ListKind::None { 0 } else { self.indent.min(MAX_LIST_INDENT) };
         let mut attrs = ParaAttrs { align: self.align, spacing, list, indent, ..ParaAttrs::default() };
         match self.block {
+            Block::Title => attrs.set_kind(ParaKind::Title),
+            Block::Subtitle => attrs.set_kind(ParaKind::Subtitle),
             Block::Chapter => attrs.set_kind(ParaKind::ChapterTitle),
             Block::Heading => attrs.set_kind(ParaKind::Heading),
             Block::Subheading => attrs.set_kind(ParaKind::Subheading),
+            Block::Heading3 => attrs.set_kind(ParaKind::Heading3),
             _ => {}
         }
         attrs
@@ -77,10 +86,10 @@ impl Para {
 
     /// The style of its letters in `look`: the font and size typing would have. Headings and
     /// chapter titles are drawn bold and larger on top of their letters' own look, so their
-    /// letters are not made bold too: turning them back to Body gives plain text back.
+    /// letters are not made bold too: turning them back to Normal text gives plain text back.
     pub fn letters(&self, typing: &Style, look: Look) -> Style {
-        let heading = matches!(self.block, Block::Chapter | Block::Heading | Block::Subheading);
-        let bold = look.bold && !heading;
+        let bold_kind = matches!(self.block, Block::Chapter | Block::Heading | Block::Subheading | Block::Heading3);
+        let bold = look.bold && !bold_kind;
         let (italic, underline, color) = (look.italic, look.underline, look.color);
         Style { bold, italic, underline, color, image: 0, para: ParaAttrs::default(), ..typing.clone() }
     }
@@ -192,7 +201,8 @@ pub fn from_markdown(md: &str) -> Vec<Para> {
                 heading = Some(match level {
                     HeadingLevel::H1 => Block::Chapter,
                     HeadingLevel::H2 => Block::Heading,
-                    _ => Block::Subheading,
+                    HeadingLevel::H3 => Block::Subheading,
+                    _ => Block::Heading3,
                 });
             }
             Event::End(TagEnd::Heading(_)) => {
@@ -489,7 +499,8 @@ impl HtmlReader {
             "u" | "ins" => look.underline = true,
             "h1" => block = Some(Block::Chapter),
             "h2" => block = Some(Block::Heading),
-            "h3" | "h4" | "h5" | "h6" => block = Some(Block::Subheading),
+            "h3" => block = Some(Block::Subheading),
+            "h4" | "h5" | "h6" => block = Some(Block::Heading3),
             "li" => {
                 let numbered = self.open.iter().rev().find(|o| o.name == "ul" || o.name == "ol").is_some_and(|o| o.name == "ol");
                 let depth = self.open.iter().filter(|o| o.name == "ul" || o.name == "ol").count();
@@ -507,8 +518,9 @@ impl HtmlReader {
                         look.color = c;
                     }
                 }
-                // Word's title paragraph.
-                "class" if value.split_whitespace().any(|c| c.eq_ignore_ascii_case("MsoTitle")) => block = Some(Block::Chapter),
+                // Word's title and subtitle paragraphs.
+                "class" if value.split_whitespace().any(|c| c.eq_ignore_ascii_case("MsoTitle")) => block = Some(Block::Title),
+                "class" if value.split_whitespace().any(|c| c.eq_ignore_ascii_case("MsoSubtitle")) => block = Some(Block::Subtitle),
                 "hidden" => hidden = true,
                 "style" => {
                     for decl in value.split(';') {
@@ -803,22 +815,22 @@ mod tests {
 
     #[test]
     fn markdown_keeps_heading_levels_nested_lists_and_task_lists() {
-        let md = "# Title\n\n## Topics\n\n### Easy\n\n- outer\n  - nested\n- [ ] todo\n- [x] done\n";
+        let md = "# Chapter\n\n## Topics\n\n### Easy\n\n#### Details\n\n- outer\n  - nested\n- [ ] todo\n- [x] done\n";
         let paras = from_markdown(md);
-        assert_eq!(texts(&paras), ["Title", "Topics", "Easy", "outer", "nested", "todo", "done"]);
+        assert_eq!(texts(&paras), ["Chapter", "Topics", "Easy", "Details", "outer", "nested", "todo", "done"]);
         use Block::*;
         let blocks: Vec<(Block, u8)> = paras.iter().map(|p| (p.block, p.indent)).collect();
-        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
+        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Heading3, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
     }
 
     #[test]
     fn html_keeps_heading_levels_nested_lists_and_checkboxes() {
-        let html = "<h1>Ch</h1><h2>Sec</h2><h3>Sub</h3><ul><li>top<ul><li>deep</li></ul></li><li><input type=\"checkbox\">todo</li><li><input type=\"checkbox\" checked>done</li></ul>";
+        let html = "<h1>Ch</h1><h2>Sec</h2><h3>Sub</h3><h4>Tiny</h4><ul><li>top<ul><li>deep</li></ul></li><li><input type=\"checkbox\">todo</li><li><input type=\"checkbox\" checked>done</li></ul>";
         let paras = from_html(html);
-        assert_eq!(texts(&paras), ["Ch", "Sec", "Sub", "top", "deep", "todo", "done"]);
+        assert_eq!(texts(&paras), ["Ch", "Sec", "Sub", "Tiny", "top", "deep", "todo", "done"]);
         use Block::*;
         let blocks: Vec<(Block, u8)> = paras.iter().map(|p| (p.block, p.indent)).collect();
-        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
+        assert_eq!(blocks, [(Chapter, 0), (Heading, 0), (Subheading, 0), (Heading3, 0), (Bullet, 0), (Bullet, 1), (Check, 0), (Checked, 0)]);
     }
 
     #[test]
@@ -871,15 +883,15 @@ mod tests {
 
     #[test]
     fn html_from_word_makes_its_list_paragraphs_items_without_their_markers() {
-        let html = "<p class=MsoTitle>Title</p>\
+        let html = "<p class=MsoTitle>Title</p><p class=MsoSubtitle>Sub</p>\
             <p class=MsoListParagraphCxSpFirst style='mso-list:l0 level1 lfo1'><![if !supportLists]><span style='font-family:Symbol'>·<span style='font:7.0pt'>&nbsp;&nbsp; </span></span><![endif]>dot</p>\
             <p class=MsoListParagraph style='mso-list:l1 level1 lfo2'><!--[if !supportLists]--><span>1.<span>&nbsp;&nbsp;</span></span><!--[endif]-->counted</p>\
             <p class=MsoNormal><o:p>&nbsp;</o:p></p><p class=MsoNormal>after<span style='display:none;mso-hide:all'>hidden</span></p>";
         let paras = from_html(html);
-        assert_eq!(texts(&paras), ["Title", "dot", "counted", "", "after"]);
+        assert_eq!(texts(&paras), ["Title", "Sub", "dot", "counted", "", "after"]);
         use Block::*;
         let blocks: Vec<Block> = paras.iter().map(|p| p.block).collect();
-        assert_eq!(blocks, [Chapter, Bullet, Numbered, Body, Body]);
+        assert_eq!(blocks, [Title, Subtitle, Bullet, Numbered, Body, Body]);
     }
 
     #[test]
