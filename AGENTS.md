@@ -168,7 +168,7 @@ Full list with reasons and tests in `ARCHITECTURE.md` §4.
 
 ## Files
 
-- Tracked: `README.md`, `ARCHITECTURE.md`, `CLAUDE.md`; `theme-sdk/`, `themes/`, `tests/fixtures/`, `toolchain/`
+- Tracked: `README.md`, `ARCHITECTURE.md`, `AGENTS.md`; `theme-sdk/`, `themes/`, `tests/fixtures/`, `toolchain/`
   and `web/compiler/` (R36).
 - Local, untracked planning notes: `TECHNICAL_DESCRIPTION.md` (older, superseded by
   `ARCHITECTURE.md`), `FORK_REQUIREMENTS.md` (when to fork egui), `CHAPTERS_PLAN.md`, `WEB_PLAN.md`,

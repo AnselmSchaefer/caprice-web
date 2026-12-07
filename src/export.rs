@@ -14,9 +14,11 @@
 //! * text boxes = text box shapes anchored in the paragraph of the char they are pinned to, placed
 //!   on the page and in front of the text (`wrapNone`), as they are in Caprice
 //! * notes = Word comments anchored to the same text
-//! * chapter titles = the built-in "Heading 1" style; drop caps = Word's own drop caps (a framed
-//!   paragraph holding the letter); the contents = a `TOC` field over the headings, filled in with
-//!   Caprice's pages and brought up to date by Word when the file is opened
+//! * paragraph styles: Title and Subtitle = Word's built-in Title and Subtitle styles; chapter
+//!   titles = "Heading 1"; Heading 1, 2, 3 = "Heading 2", "Heading 3", "Heading 4"; drop caps = Word's
+//!   own drop caps (a framed paragraph holding the letter); the contents = a `TOC` field over
+//!   chapter titles (Heading 1), filled in with Caprice's pages and brought up to date by Word when
+//!   the file is opened
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write};
@@ -330,10 +332,14 @@ impl Body {
 
     /// How text of style `st` looks in the open paragraph.
     fn shown(&self, st: &Style) -> Style {
-        if self.kind.is_bold() {
-            Style { size: st.size * self.kind.scale(), bold: true, ..st.clone() }
-        } else {
-            st.clone()
+        if self.kind == ParaKind::Body {
+            return st.clone();
+        }
+        Style {
+            size: st.size * self.kind.scale(),
+            bold: st.bold || self.kind.is_bold(),
+            color: st.color.or_else(|| self.kind.default_color()),
+            ..st.clone()
         }
     }
 
@@ -507,9 +513,12 @@ impl Body {
     fn emit(&mut self, attrs: ParaAttrs, term: &Style) {
         let mut ppr = String::new();
         match attrs.kind {
+            ParaKind::Title => ppr.push_str("<w:pStyle w:val=\"Title\"/>"),
+            ParaKind::Subtitle => ppr.push_str("<w:pStyle w:val=\"Subtitle\"/>"),
             ParaKind::ChapterTitle => ppr.push_str("<w:pStyle w:val=\"Heading1\"/>"),
             ParaKind::Heading => ppr.push_str("<w:pStyle w:val=\"Heading2\"/>"),
             ParaKind::Subheading => ppr.push_str("<w:pStyle w:val=\"Heading3\"/>"),
+            ParaKind::Heading3 => ppr.push_str("<w:pStyle w:val=\"Heading4\"/>"),
             ParaKind::Body => {}
         }
         if self.page_break_before {
@@ -741,8 +750,9 @@ fn numbering_xml(numbered_lists: u32, has_check: bool, has_checked: bool) -> Str
     s
 }
 
-/// The default look, plus Word's built-in headings (chapter titles = Heading 1, section headings =
-/// Heading 2 and 3) and "toc 1" (lines of the contents, with dots leading to the page number at `tab` twips).
+/// The default look, plus Word's built-in Title, Subtitle, headings (chapter titles = Heading 1,
+/// section headings 1–3 = Heading 2–4) and "toc 1" (lines of the contents, with dots leading to the
+/// page number at `tab` twips).
 fn styles_xml(default: &Style, tab: i32) -> String {
     let font = esc(office_font(&default.font));
     let half_points = (default.size * 2.0).round() as i32;
@@ -753,12 +763,18 @@ fn styles_xml(default: &Style, tab: i32) -> String {
 <w:sz w:val=\"{half_points}\"/><w:szCs w:val=\"{half_points}\"/></w:rPr></w:rPrDefault>\
 <w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault>\
 </w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:uiPriority w:val=\"10\"/><w:qFormat/><w:pPr><w:keepNext/></w:pPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Subtitle\"><w:name w:val=\"Subtitle\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:uiPriority w:val=\"11\"/><w:qFormat/><w:pPr><w:keepNext/></w:pPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading4\"><w:name w:val=\"heading 4\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:uiPriority w:val=\"9\"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"3\"/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
 <w:uiPriority w:val=\"39\"/><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{tab}\"/></w:tabs><w:spacing w:after=\"100\"/></w:pPr></w:style>\
 </w:styles>"
@@ -1067,20 +1083,27 @@ mod tests {
     #[test]
     fn headings_nested_lists_and_checklists_export_to_word() {
         let st = Style::new("Arial");
-        let mut d = doc_with("Top\nSub\nOuter\nInner\nTodo\nDone\n", st);
+        let mut d = doc_with("Doc\nTag\nTop\nSub\nLeaf\nOuter\nInner\nTodo\nDone\n", st);
         let set = |d: &mut Doc, end: usize, p: ParaAttrs| d.flow.styles[end].para = p;
-        set(&mut d, 3, ParaAttrs { kind: ParaKind::Heading, ..Default::default() });
-        set(&mut d, 7, ParaAttrs { kind: ParaKind::Subheading, ..Default::default() });
-        set(&mut d, 13, ParaAttrs { list: ListKind::Bullet, indent: 0, ..Default::default() });
-        set(&mut d, 19, ParaAttrs { list: ListKind::Bullet, indent: 1, ..Default::default() });
-        set(&mut d, 24, ParaAttrs { list: ListKind::Check, indent: 0, ..Default::default() });
-        set(&mut d, 29, ParaAttrs { list: ListKind::Checked, indent: 1, ..Default::default() });
+        set(&mut d, 3, ParaAttrs { kind: ParaKind::Title, ..Default::default() });
+        set(&mut d, 7, ParaAttrs { kind: ParaKind::Subtitle, ..Default::default() });
+        set(&mut d, 11, ParaAttrs { kind: ParaKind::Heading, ..Default::default() });
+        set(&mut d, 15, ParaAttrs { kind: ParaKind::Subheading, ..Default::default() });
+        set(&mut d, 20, ParaAttrs { kind: ParaKind::Heading3, ..Default::default() });
+        set(&mut d, 26, ParaAttrs { list: ListKind::Bullet, indent: 0, ..Default::default() });
+        set(&mut d, 32, ParaAttrs { list: ListKind::Bullet, indent: 1, ..Default::default() });
+        set(&mut d, 37, ParaAttrs { list: ListKind::Check, indent: 0, ..Default::default() });
+        set(&mut d, 42, ParaAttrs { list: ListKind::Checked, indent: 1, ..Default::default() });
         let bytes = to_docx(&d).unwrap();
         let xml = read_part(&bytes, "word/document.xml").unwrap();
         let styles = read_part(&bytes, "word/styles.xml").unwrap();
         let numbering = read_part(&bytes, "word/numbering.xml").unwrap();
-        assert!(xml.contains("<w:pStyle w:val=\"Heading2\"/>") && xml.contains("<w:pStyle w:val=\"Heading3\"/>"));
-        assert!(styles.contains("w:styleId=\"Heading2\"") && styles.contains("w:styleId=\"Heading3\""));
+        for id in ["Title", "Subtitle", "Heading2", "Heading3", "Heading4"] {
+            assert!(xml.contains(&format!("<w:pStyle w:val=\"{id}\"/>")), "missing pStyle {id}");
+            assert!(styles.contains(&format!("w:styleId=\"{id}\"")), "missing styleId {id}");
+        }
+        assert!(xml.contains("<w:color w:val=\"666666\"/>"), "subtitle exports with muted grey ink");
+        assert!(xml.contains("<w:color w:val=\"434343\"/>"), "heading 3 exports with muted dark grey ink");
         assert!(xml.contains("<w:ilvl w:val=\"1\"/>"), "nested list level written");
         assert!(xml.contains("<w:strike/>"), "checked item is struck through");
         assert!(numbering.contains("\u{2610}") && numbering.contains("\u{2611}"), "checkbox markers in numbering.xml");

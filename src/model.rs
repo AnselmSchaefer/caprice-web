@@ -44,19 +44,28 @@ impl ListKind {
 pub enum ParaKind {
     #[default]
     Body,
+    /// Document title: large display text, left-aligned. Does not start a chapter.
+    Title,
+    /// Document subtitle: slightly larger and muted, left-aligned. Does not start a chapter.
+    Subtitle,
     /// Starts a chapter. Drawn larger and bold (see `CHAPTER_TITLE_SCALE`), on top of its own
     /// character formatting, so taking the title off gives the plain text back.
     ChapterTitle,
-    /// A section heading: left-aligned, larger and bold, with room above it. Does not start a chapter.
+    /// Heading 1: left-aligned section heading, larger and bold, with room above it. Does not start a chapter.
     Heading,
-    /// A smaller section heading: left-aligned, slightly larger and bold, with room above it.
+    /// Heading 2: left-aligned subsection heading, smaller than Heading 1, with room above it.
     Subheading,
+    /// Heading 3: left-aligned smaller section heading, subtly muted, with room above it.
+    Heading3,
 }
 
-/// How much larger each heading kind is drawn than its characters' own size.
+/// How much larger each paragraph style is drawn than its characters' own size.
+pub const TITLE_SCALE: f32 = 2.0;
+pub const SUBTITLE_SCALE: f32 = 1.25;
 pub const CHAPTER_TITLE_SCALE: f32 = 1.6;
-pub const HEADING_SCALE: f32 = 1.3;
-pub const SUBHEADING_SCALE: f32 = 1.15;
+pub const HEADING_SCALE: f32 = 1.4;
+pub const SUBHEADING_SCALE: f32 = 1.22;
+pub const HEADING3_SCALE: f32 = 1.1;
 /// Deepest list nesting level (0 = top level, 3 = fourth level).
 pub const MAX_LIST_INDENT: u8 = 3;
 
@@ -94,14 +103,26 @@ impl ParaKind {
     pub fn scale(self) -> f32 {
         match self {
             ParaKind::Body => 1.0,
+            ParaKind::Title => TITLE_SCALE,
+            ParaKind::Subtitle => SUBTITLE_SCALE,
             ParaKind::ChapterTitle => CHAPTER_TITLE_SCALE,
             ParaKind::Heading => HEADING_SCALE,
             ParaKind::Subheading => SUBHEADING_SCALE,
+            ParaKind::Heading3 => HEADING3_SCALE,
         }
     }
 
     pub fn is_bold(self) -> bool {
-        self != ParaKind::Body
+        matches!(self, ParaKind::ChapterTitle | ParaKind::Heading | ParaKind::Subheading | ParaKind::Heading3)
+    }
+
+    /// Default ink colour on the page when characters have no explicit colour of their own.
+    pub fn default_color(self) -> Option<[u8; 3]> {
+        match self {
+            ParaKind::Subtitle => Some([102, 102, 102]),
+            ParaKind::Heading3 => Some([67, 67, 67]),
+            _ => None,
+        }
     }
 
     /// Breathing room above a section heading, in page points, for body size `base`.
@@ -109,16 +130,33 @@ impl ParaKind {
     pub fn space_before(self, base: f32) -> f32 {
         match self {
             ParaKind::Heading => base * 0.75,
-            ParaKind::Subheading => base * 0.45,
-            ParaKind::Body | ParaKind::ChapterTitle => 0.0,
+            ParaKind::Subheading => base * 0.5,
+            ParaKind::Heading3 => base * 0.35,
+            ParaKind::Body | ParaKind::Title | ParaKind::Subtitle | ParaKind::ChapterTitle => 0.0,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            ParaKind::Body => "Body",
-            ParaKind::Heading => "Heading",
-            ParaKind::Subheading => "Subheading",
+            ParaKind::Body => "Normal text",
+            ParaKind::Title => "Title",
+            ParaKind::Subtitle => "Subtitle",
+            ParaKind::Heading => "Heading 1",
+            ParaKind::Subheading => "Heading 2",
+            ParaKind::Heading3 => "Heading 3",
+            ParaKind::ChapterTitle => "Chapter",
+        }
+    }
+
+    /// Compact label that fits inside the toolbar dropdown button.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            ParaKind::Body => "Normal",
+            ParaKind::Title => "Title",
+            ParaKind::Subtitle => "Subtitle",
+            ParaKind::Heading => "Head 1",
+            ParaKind::Subheading => "Head 2",
+            ParaKind::Heading3 => "Head 3",
             ParaKind::ChapterTitle => "Chapter",
         }
     }
@@ -129,19 +167,19 @@ impl ParaAttrs {
         self.kind == ParaKind::ChapterTitle
     }
 
-    /// Any heading kind (`ChapterTitle`, `Heading`, `Subheading`).
+    /// Any non-body paragraph style (`Title`, `Subtitle`, `ChapterTitle`, `Heading`, `Subheading`, `Heading3`).
     pub fn is_heading(&self) -> bool {
         self.kind != ParaKind::Body
     }
 
-    /// Set the paragraph's structural kind: headings leave any list, and a chapter title centres
-    /// itself (turning back into body text returns a chapter title to left alignment).
+    /// Set the paragraph's structural kind: titles and headings leave any list, and a chapter title
+    /// centres itself (turning back into body text returns a chapter title to left alignment).
     pub fn set_kind(&mut self, kind: ParaKind) {
         match kind {
             ParaKind::ChapterTitle => {
                 *self = ParaAttrs { kind, align: Align::Center, list: ListKind::None, indent: 0, ..*self };
             }
-            ParaKind::Heading | ParaKind::Subheading => {
+            ParaKind::Title | ParaKind::Subtitle | ParaKind::Heading | ParaKind::Subheading | ParaKind::Heading3 => {
                 *self = ParaAttrs { kind, align: Align::Left, list: ListKind::None, indent: 0, ..*self };
             }
             ParaKind::Body => {

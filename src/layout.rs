@@ -37,10 +37,11 @@ pub fn run_format(ctx: &egui::Context, st: &Style, scale: f32, background: Color
     let spacing = attrs.spacing;
     let line_height = ((spacing - 1.0).abs() > 0.001).then(|| ctx.fonts_mut(|f| f.row_height(&font_id)) * spacing);
     let checked = attrs.list == ListKind::Checked;
-    let color = match (st.color, checked) {
-        (Some([r, g, b]), _) => Color32::from_rgb(r, g, b),
-        (None, true) => Color32::from_rgb(130, 130, 134),
-        (None, false) => INK,
+    let color = match (st.color, checked, attrs.kind.default_color()) {
+        (Some([r, g, b]), _, _) => Color32::from_rgb(r, g, b),
+        (None, true, _) => Color32::from_rgb(130, 130, 134),
+        (None, false, Some([r, g, b])) => Color32::from_rgb(r, g, b),
+        (None, false, None) => INK,
     };
     TextFormat {
         background,

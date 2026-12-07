@@ -769,6 +769,7 @@ impl App {
                 Key::Num0 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Body)),
                 Key::Num1 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Heading)),
                 Key::Num2 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Subheading)),
+                Key::Num3 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Heading3)),
                 Key::L => return self.set_para(ctx, |p| p.align = Align::Left),
                 Key::E => return self.set_para(ctx, |p| p.align = Align::Center),
                 Key::R => return self.set_para(ctx, |p| p.align = Align::Right),

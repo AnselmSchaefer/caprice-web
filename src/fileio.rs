@@ -753,6 +753,36 @@ mod tests {
     }
 
     #[test]
+    fn all_paragraph_styles_roundtrip_and_plain_body_omits_kind() {
+        use crate::model::ParaKind;
+        let plain = Style::new("Foo");
+        let kinds = [
+            ParaKind::Body,
+            ParaKind::Title,
+            ParaKind::Subtitle,
+            ParaKind::Heading,
+            ParaKind::Subheading,
+            ParaKind::Heading3,
+            ParaKind::ChapterTitle,
+        ];
+        let mut doc = Doc::new();
+        doc.flow.text = kinds.iter().map(|_| "a\n").collect();
+        doc.flow.styles = Vec::with_capacity(kinds.len() * 2);
+        for kind in kinds {
+            doc.flow.styles.push(plain.clone());
+            let mut para = ParaAttrs::default();
+            para.set_kind(kind);
+            doc.flow.styles.push(plain.with_para(para));
+        }
+        let json = serde_json::to_string(&DocFile::from_doc(&doc)).unwrap();
+        assert!(!json.contains(r#""kind":"Body""#), "Body is omitted from JSON: {json}");
+        let back = serde_json::from_str::<DocFile>(&json).unwrap().into_doc();
+        for (i, kind) in kinds.into_iter().enumerate() {
+            assert_eq!(back.para_attrs_at(i * 2).kind, kind);
+        }
+    }
+
+    #[test]
     fn files_with_the_old_contents_char_open_with_the_setting_and_post_its_and_scenes_in_place() {
         let st = Style::new("Foo");
         let mut doc = Doc::new();
