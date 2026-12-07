@@ -312,6 +312,8 @@ pub struct App {
     /// Opening or closing that waits on the "Save changes?" question, and what to do once saved.
     pub leaving: Option<fileio::Leaving>,
     pub after_save: Option<fileio::Leaving>,
+    /// The "Custom spacing" dialog while open (`ui.rs`).
+    pub custom_spacing: Option<ui::CustomSpacing>,
     /// The user has said the window may close (changes saved or given up).
     pub may_close: bool,
     /// What was last copied or cut, with its formatting.
@@ -433,6 +435,7 @@ impl App {
             saved_hash: 0,
             leaving: None,
             after_save: None,
+            custom_spacing: None,
             may_close: false,
             boxes: textbox::Boxes::default(),
             start: start::Start::new(),
@@ -705,7 +708,7 @@ impl App {
             self.update_title_and_toast(ui, area);
             return;
         }
-        if self.leaving.is_none() {
+        if self.leaving.is_none() && self.custom_spacing.is_none() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
                 self.save(&ctx, false);
             }
@@ -718,15 +721,17 @@ impl App {
             }
         }
 
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            self.open_search();
-        }
-        // Ctrl even on a Mac, where Cmd+H hides the app (Word on a Mac takes Ctrl+H too).
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::H)) {
-            self.open_replace();
+        if self.custom_spacing.is_none() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                self.open_search();
+            }
+            // Ctrl even on a Mac, where Cmd+H hides the app (Word on a Mac takes Ctrl+H too).
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::H)) {
+                self.open_replace();
+            }
         }
 
-        if self.leaving.is_none() && !self.making.is_sketching(self.holding) {
+        if self.leaving.is_none() && self.custom_spacing.is_none() && !self.making.is_sketching(self.holding) {
             self.process_input(&ctx);
             self.swipe_pages(&ctx, area);
         }
@@ -866,6 +871,7 @@ impl App {
         self.live_bar(&ctx);
         self.scene_list(&ctx);
         self.cast_window(&ctx);
+        self.custom_spacing_modal(&ctx);
         self.unsaved_prompt(&ctx);
         self.welcome_leaving(ui);
         self.hold_keyboard(&ctx);
@@ -5078,6 +5084,114 @@ mod tests {
             prev_y = r.center().y;
         }
         assert!(h.missing_glyphs().is_empty(), "no missing glyphs in style menu: {:?}", h.missing_glyphs());
+    }
+
+    #[test]
+    fn paragraph_space_before_and_after_toggle_and_paginate_consistently() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("One\nTwo\nThree");
+        let two = h.text().find("Two").unwrap();
+        h.app.set_caret(&ctx, two, false);
+        let base_layout = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        let base_before = base_layout.paras[1].y - (base_layout.paras[0].y + base_layout.paras[0].height);
+        let base_after = base_layout.paras[2].y - (base_layout.paras[1].y + base_layout.paras[1].height);
+
+        // Add space before paragraph via the spacing dropdown.
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Add space before paragraph");
+        assert_eq!(h.app.doc.para_attrs_at(two).space_before, Some(model::DEFAULT_PARA_SPACE));
+
+        // Reopen: the label toggled to "Remove space before paragraph"; also add space after.
+        h.click_widget("Alignment and line spacing");
+        assert!(h.widget_rect("Remove space before paragraph").is_some(), "menu toggles to Remove");
+        h.click_widget("Add space after paragraph");
+        assert_eq!(h.app.doc.para_attrs_at(two).space_after, model::DEFAULT_PARA_SPACE);
+
+        let spaced = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        let gap_before = spaced.paras[1].y - (spaced.paras[0].y + spaced.paras[0].height);
+        let gap_after = spaced.paras[2].y - (spaced.paras[1].y + spaced.paras[1].height);
+        assert!((gap_before - base_before - model::DEFAULT_PARA_SPACE).abs() < 0.2, "before {gap_before} vs {base_before}");
+        assert!((gap_after - base_after - model::DEFAULT_PARA_SPACE).abs() < 0.2, "after {gap_after} vs {base_after}");
+
+        // Zoom invariance (R4) and incremental == full pagination (R3).
+        for sc in [0.85f32, 1.35] {
+            let scaled = h.app.doc.layout_page(&ctx, 0, sc, &[]).height / sc;
+            assert!((scaled - spaced.height).abs() < 0.05, "zoom {sc}: {scaled} vs {}", spaced.height);
+        }
+        let inc: Vec<usize> = h.app.doc.spans.iter().map(|s| s.start).collect();
+        let typing = h.app.typing.clone();
+        h.app.doc.full_paginate(&ctx, &typing);
+        assert_eq!(inc, h.app.doc.spans.iter().map(|s| s.start).collect::<Vec<_>>());
+
+        // Remove both via the toggled menu items.
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Remove space before paragraph");
+        h.time += 2.0;
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Remove space after paragraph");
+        assert_eq!(h.app.doc.para_attrs_at(two).space_before, None);
+        assert_eq!(h.app.doc.para_attrs_at(two).space_after, 0.0);
+
+        // Undo brings space after back (and puts the caret after the restyled paragraph).
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.doc.para_attrs_at(two).space_after, model::DEFAULT_PARA_SPACE);
+
+        // On a Heading 1 (which has built-in space before), "Remove space before paragraph" removes its gap.
+        h.app.set_caret(&ctx, two, false);
+        h.pick_style("Heading 1");
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Remove space before paragraph");
+        assert_eq!(h.app.doc.para_attrs_at(two).space_before, Some(0.0));
+        let heading_no_gap = h.app.doc.layout_page(&ctx, 0, 1.0, &[]);
+        let h_gap = heading_no_gap.paras[1].y - (heading_no_gap.paras[0].y + heading_no_gap.paras[0].height);
+        assert!(h_gap.abs() < 0.2, "heading space before removed: {h_gap}");
+    }
+
+    #[test]
+    fn custom_spacing_dialog_applies_line_and_paragraph_spacing_and_keeps_its_size() {
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("First\nSecond");
+        let second = h.text().find("Second").unwrap();
+        h.app.set_caret(&ctx, second, false);
+
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Custom spacing");
+        assert!(h.app.custom_spacing.is_some());
+        h.frames(3, vec![], Modifiers::NONE);
+        let apply_rect_before = h.widget_rect("Apply").expect("Apply button in custom spacing modal");
+        h.frames(20, vec![], Modifiers::NONE);
+        let apply_rect_after = h.widget_rect("Apply").expect("Apply button still there");
+        assert!((apply_rect_before.bottom() - apply_rect_after.bottom()).abs() < 1.0, "modal does not grow over frames (R11)");
+        assert!(h.missing_glyphs().is_empty(), "no missing glyphs in custom spacing modal: {:?}", h.missing_glyphs());
+
+        // Set exact line, before and after spacing, and apply via Enter.
+        let cs = h.app.custom_spacing.as_mut().unwrap();
+        cs.line = "1.75".into();
+        cs.before = "14".into();
+        cs.after = "8".into();
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.custom_spacing.is_none());
+        let p = h.app.doc.para_attrs_at(second);
+        assert!((p.spacing - 1.75).abs() < 0.001);
+        assert_eq!(p.space_before, Some(14.0));
+        assert_eq!(p.space_after, 8.0);
+        assert_eq!(h.text(), "First\nSecond", "modal input never leaks into the story");
+
+        // Reopen: pre-filled with the paragraph's current values; invalid input blocks Apply; Esc cancels.
+        h.click_widget("Alignment and line spacing");
+        h.click_widget("Custom spacing");
+        let cs = h.app.custom_spacing.as_mut().unwrap();
+        assert_eq!((cs.line.as_str(), cs.before.as_str(), cs.after.as_str()), ("1.75", "14", "8"));
+        cs.line = "0.1".into();
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.custom_spacing.is_some(), "invalid spacing does not apply");
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.custom_spacing.is_none(), "Escape closes modal");
+        assert!((h.app.doc.para_attrs_at(second).spacing - 1.75).abs() < 0.001);
     }
 
     #[test]

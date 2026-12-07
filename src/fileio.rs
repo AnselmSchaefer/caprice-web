@@ -638,6 +638,7 @@ impl App {
                 self.start.stories = None;
                 // The Gallery window was opened over that story: it does not wait for the next one.
                 self.gallery.close();
+                self.custom_spacing = None;
                 self.status.clear();
             }
         }
@@ -688,6 +689,7 @@ impl App {
         self.keep_garden(&id, &mut doc.garden);
         self.pads.clear();
         self.search.matches.clear();
+        self.custom_spacing = None;
         let fonts: BTreeSet<String> = doc.flow.styles.iter().map(|s| s.font.to_string()).collect();
         for f in fonts {
             self.fonts.ensure(ctx, &f, false);
@@ -780,6 +782,34 @@ mod tests {
         for (i, kind) in kinds.into_iter().enumerate() {
             assert_eq!(back.para_attrs_at(i * 2).kind, kind);
         }
+    }
+
+    #[test]
+    fn paragraph_spacing_roundtrips_and_omits_default_values() {
+        use crate::model::ParaKind;
+        let plain = Style::new("Foo");
+        let mut doc = Doc::new();
+        doc.flow.text = "a\nb\nc\n".into();
+        doc.flow.styles = vec![plain.clone(); 6];
+        // Para 0: default (omitted from JSON).
+        // Para 1: body with explicit before & after.
+        let mut p1 = ParaAttrs::default();
+        p1.set_space_before(12.0, plain.size);
+        p1.set_space_after(8.0);
+        doc.flow.styles[3] = plain.with_para(p1);
+        // Para 2: heading with space_before explicitly removed to 0.
+        let mut p2 = ParaAttrs::default();
+        p2.set_kind(ParaKind::Heading);
+        p2.set_space_before(0.0, plain.size);
+        doc.flow.styles[5] = plain.with_para(p2);
+
+        let json = serde_json::to_string(&DocFile::from_doc(&doc)).unwrap();
+        assert_eq!(json.matches("space_before").count(), 2, "only overridden paragraphs write space_before: {json}");
+        assert_eq!(json.matches("space_after").count(), 1, "only nonzero paragraphs write space_after: {json}");
+        let back = serde_json::from_str::<DocFile>(&json).unwrap().into_doc();
+        assert_eq!((back.para_attrs_at(0).space_before, back.para_attrs_at(0).space_after), (None, 0.0));
+        assert_eq!((back.para_attrs_at(2).space_before, back.para_attrs_at(2).space_after), (Some(12.0), 8.0));
+        assert_eq!((back.para_attrs_at(4).space_before, back.para_attrs_at(4).space_after), (Some(0.0), 0.0));
     }
 
     #[test]

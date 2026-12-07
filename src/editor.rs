@@ -860,6 +860,10 @@ impl App {
 
     /// Change the format of every paragraph the selection touches.
     pub fn set_para(&mut self, ctx: &egui::Context, edit: impl Fn(&mut ParaAttrs)) {
+        self.set_para_with_size(ctx, |p, _| edit(p));
+    }
+
+    pub fn set_para_with_size(&mut self, ctx: &egui::Context, edit: impl Fn(&mut ParaAttrs, f32)) {
         // Another device holds the pen (R34).
         if !self.can_edit() {
             return;
@@ -873,7 +877,8 @@ impl App {
         let mut new = old.clone();
         for (k, st) in new.iter_mut().enumerate() {
             if self.doc.char_at(ps + k).is_some_and(is_terminator) {
-                edit(&mut st.para);
+                let size = st.size;
+                edit(&mut st.para, size);
             }
         }
         if new == old {
