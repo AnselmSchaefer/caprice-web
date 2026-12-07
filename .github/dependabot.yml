@@ -1,53 +1,25 @@
-# Weekly pull requests for newer dependencies, each tested by CI before it can go in.
-# Cargo updates stay within Cargo.toml's SemVer ranges (lockfile-only) and come in one grouped PR,
-# so Dependabot never opens competing PRs that conflict on Cargo.lock or split exact-pinned and 0.x
-# breaking crates (wit-bindgen-*, wasmparser, wit-component, eframe). A 7-day cooldown skips
-# freshly published releases before they can be yanked; security updates bypass the cooldown.
+# Weekly pull requests for newer dependencies, each tested by CI before it can go in. Minor and
+# patch versions come together, one pull request per kind.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
-    versioning-strategy: lockfile-only
-    cooldown:
-      default-days: 7
-    ignore:
-      # Kept in lockstep with wasm-bindgen@0.2.130 in .github/workflows/ci.yml and local wasm-bindgen-cli.
-      - dependency-name: wasm-bindgen
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
-      - dependency-name: wasm-bindgen-futures
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
-      - dependency-name: js-sys
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
-      - dependency-name: web-sys
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       cargo:
-        patterns: ["*"]
-      cargo-security:
-        applies-to: security-updates
-        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 7
     groups:
       npm:
-        patterns: ["*"]
         update-types: [minor, patch]
-      npm-security:
-        applies-to: security-updates
-        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 7
     groups:
       actions:
-        patterns: ["*"]
         update-types: [minor, patch]
