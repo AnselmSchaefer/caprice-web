@@ -6,7 +6,9 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, FontId, Id, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 
 use crate::{App, Appearance};
-use crate::model::{Align, Band, BandLook, BoxLook, CM, ListKind, MAX_LIST_INDENT, Orientation, PAGE_FIELD, ParaKind, Style, TextBox};
+use crate::model::{
+    Align, Band, BandLook, BoxLook, CM, DEFAULT_PARA_SPACE, ListKind, MAX_LIST_INDENT, MAX_PARA_SPACE, Orientation, PAGE_FIELD, ParaKind, Style, TextBox,
+};
 use crate::numbers::{Counting, Figures, Numbering};
 use crate::platform::fs;
 use crate::theme::{Theme, pal};
@@ -149,9 +151,31 @@ const TOOLS_BUTTON: f32 = 40.0;
 enum ParaChange {
     Align(Align),
     Spacing(f32),
+    SpaceBefore(f32),
+    SpaceAfter(f32),
     List(ListKind),
     Indent(i8),
     Kind(ParaKind),
+}
+
+/// State of the "Custom spacing" dialog while open.
+#[derive(Clone, Debug)]
+pub struct CustomSpacing {
+    pub line: String,
+    pub before: String,
+    pub after: String,
+    pub focused: bool,
+}
+
+impl CustomSpacing {
+    pub fn from_para(line: f32, before: f32, after: f32) -> Self {
+        Self { line: fmt_spacing(line), before: fmt_spacing(before), after: fmt_spacing(after), focused: false }
+    }
+}
+
+fn fmt_spacing(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 #[derive(Clone, Copy)]
@@ -275,6 +299,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, tip: &str) -> egui
 /// A toolbar button showing `icon` and a small arrow; clicking it opens a popup with more choices.
 fn icon_dropdown(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str, popup: impl FnOnce(&mut egui::Ui)) {
     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let fill = if active { pal().accent } else if resp.hovered() || open { pal().btn_hover } else { pal().btn };
     let ink = if active { pal().on_accent } else { pal().text };
@@ -761,6 +786,7 @@ struct Tools {
     color: Option<Option<[u8; 3]>>,
     brush: bool,
     para: Option<ParaChange>,
+    custom_spacing: bool,
     setup: Option<crate::model::PageSetup>,
     /// Numbering set from a page on, or taken off it (`None`).
     numbering: Option<(usize, Option<Numbering>)>,
@@ -1245,11 +1271,14 @@ impl App {
     /// Paragraph format of the paragraph the caret is in. Alignment (with line spacing) and lists
     /// are one dropdown each, to save room.
     fn paragraph_tools(&mut self, ui: &mut egui::Ui, out: &mut Tools) {
-        let mut attrs = self.doc.para_attrs_at(self.caret);
+        let term = self.doc.para_term_at(self.caret);
+        let term_size = term.size;
+        let mut attrs = term.para;
         if self.boxes.selected.is_some() {
             attrs.align = self.tool_style().para.align;
         }
         let para_change = &mut out.para;
+        let open_custom = &mut out.custom_spacing;
         icon_dropdown(ui, Icon::Align(attrs.align), false, "Alignment and line spacing", |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1270,12 +1299,40 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for s in [1.0_f32, 1.15, 1.5, 2.0, 3.0] {
-                    let label = format!("{s:.2}").trim_end_matches('0').trim_end_matches('.').to_owned();
+                    let label = fmt_spacing(s);
                     if ui.add(egui::Button::new(label).selected((attrs.spacing - s).abs() < 0.01).min_size(vec2(34.0, 28.0))).clicked() {
                         *para_change = Some(ParaChange::Spacing(s));
                     }
                 }
             });
+            ui.separator();
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let menu_row = |ui: &mut egui::Ui, label: &str| {
+                let (row, item) = ui.allocate_exact_size(vec2(216.0, 28.0), Sense::click());
+                item.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                if item.hovered() {
+                    ui.painter().rect_filled(row, 6.0, pal().btn_hover);
+                }
+                ui.painter().text(pos2(row.left() + 8.0, row.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.0), pal().text);
+                item.clicked()
+            };
+            let has_before = attrs.effective_space_before(term_size) > 0.01;
+            let before_label = if has_before { "Remove space before paragraph" } else { "Add space before paragraph" };
+            if menu_row(ui, before_label) {
+                *para_change = Some(ParaChange::SpaceBefore(if has_before { 0.0 } else { DEFAULT_PARA_SPACE }));
+                ui.close();
+            }
+            let has_after = attrs.space_after > 0.01;
+            let after_label = if has_after { "Remove space after paragraph" } else { "Add space after paragraph" };
+            if menu_row(ui, after_label) {
+                *para_change = Some(ParaChange::SpaceAfter(if has_after { 0.0 } else { DEFAULT_PARA_SPACE }));
+                ui.close();
+            }
+            ui.separator();
+            if menu_row(ui, "Custom spacing") {
+                *open_custom = true;
+                ui.close();
+            }
         });
         let list_icon = match attrs.list {
             ListKind::Numbered => Icon::Numbers,
@@ -1526,6 +1583,8 @@ impl App {
         match out.para {
             Some(ParaChange::Align(a)) => self.set_para(ctx, |p| p.align = a),
             Some(ParaChange::Spacing(s)) => self.set_para(ctx, |p| p.spacing = s),
+            Some(ParaChange::SpaceBefore(pts)) => self.set_para_with_size(ctx, |p, base| p.set_space_before(pts, base)),
+            Some(ParaChange::SpaceAfter(pts)) => self.set_para(ctx, |p| p.set_space_after(pts)),
             Some(ParaChange::List(kind)) => self.set_list(ctx, kind),
             Some(ParaChange::Indent(delta)) => self.indent_list(ctx, delta),
             Some(ParaChange::Kind(kind)) => {
@@ -1535,6 +1594,11 @@ impl App {
                 }
             }
             None => {}
+        }
+        if out.custom_spacing {
+            let term = self.doc.para_term_at(self.caret);
+            let attrs = term.para;
+            self.custom_spacing = Some(CustomSpacing::from_para(attrs.spacing, attrs.effective_space_before(term.size), attrs.space_after));
         }
         if let Some(setup) = out.setup {
             self.set_setup(ctx, setup);
@@ -2085,5 +2149,95 @@ impl App {
         };
         let hot = resp.hovered() || self.scrub_to.is_some();
         ui.painter().rect_filled(thumb, 8.0, if hot { pal().accent } else { pal().thumb });
+    }
+
+    /// Modal dialog for setting exact line spacing and paragraph spacing (before and after, in pts).
+    pub fn custom_spacing_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.custom_spacing.take() else { return };
+        let frame = egui::Frame::new()
+            .fill(pal().dock)
+            .stroke(Stroke::new(1.0, pal().dock_edge))
+            .corner_radius(egui::CornerRadius::same(14))
+            .inner_margin(20);
+        let parse_line = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && (0.5..=10.0).contains(v));
+        let parse_pts = |s: &str| {
+            let t = s.trim();
+            if t.is_empty() {
+                Some(0.0)
+            } else {
+                t.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=MAX_PARA_SPACE).contains(v))
+            }
+        };
+        let mut apply = None;
+        let mut cancel = false;
+        let modal = egui::Modal::new(Id::new("custom_spacing_modal")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
+            ui.set_width(fit_width(ui.ctx(), 290.0, 24.0));
+            ui.label(egui::RichText::new("Custom spacing").size(16.0).strong().color(pal().text));
+            ui.add_space(12.0);
+
+            ui.label(egui::RichText::new("Line spacing").size(12.0).color(pal().text_dim));
+            let line_resp = ui.add(egui::TextEdit::singleline(&mut state.line).desired_width(110.0));
+            line_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Custom line spacing"));
+            if !state.focused {
+                line_resp.request_focus();
+                state.focused = true;
+            }
+            ui.add_space(10.0);
+
+            ui.label(egui::RichText::new("Paragraph spacing (pts)").size(12.0).color(pal().text_dim));
+            ui.add_space(2.0);
+            let col_w = ((ui.available_width() - 12.0) / 2.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Before").size(11.5).color(pal().text_dim));
+                    let r = ui.add(egui::TextEdit::singleline(&mut state.before).desired_width(col_w));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Space before"));
+                });
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("After").size(11.5).color(pal().text_dim));
+                    let r = ui.add(egui::TextEdit::singleline(&mut state.after).desired_width(col_w));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Space after"));
+                });
+            });
+
+            let parsed = parse_line(&state.line).zip(parse_pts(&state.before)).zip(parse_pts(&state.after));
+            if parsed.is_none() {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Line: 0.5-10, paragraph: 0-200 pt").size(11.5).color(pal().text_dim));
+            }
+            ui.add_space(16.0);
+
+            // Fixed-height row so the self-sizing modal does not grow every frame (R11).
+            let row = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), row, |ui| {
+                let can_apply = parsed.is_some();
+                let go = ui.add_enabled(
+                    can_apply,
+                    egui::Button::new(egui::RichText::new("Apply").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(78.0, 32.0)),
+                );
+                let back = ui.add(egui::Button::new("Cancel").frame(false).min_size(vec2(0.0, 32.0)));
+                let enter = can_apply && !back.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                if go.clicked() || enter {
+                    if let Some(((line, before), after)) = parsed {
+                        apply = Some((line, before, after));
+                    }
+                } else if back.clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if let Some((line, before, after)) = apply {
+            self.set_para_with_size(ctx, |p, base| {
+                p.spacing = line;
+                p.set_space_before(before, base);
+                p.set_space_after(after);
+            });
+        } else if !cancel {
+            self.custom_spacing = Some(state);
+        }
     }
 }

@@ -701,8 +701,10 @@ impl Doc {
             };
             let cap = self.drop_cap(ctx, c, b).filter(|_| at_para_start);
             let beside = float.take().and_then(|f| {
-                let here = y / scale;
+                let before = if at_para_start { attrs.effective_space_before(term.size) } else { 0.0 };
+                let here = y / scale + before;
                 if here < f.bottom - 0.5 && cap.is_none() && !is_picture && attrs.kind == ParaKind::Body {
+                    y += before * scale;
                     Some((f, self.beside_cap(ctx, (c, b), (pe_c, pe_b), f.bottom - here, f.indent)))
                 } else {
                     y = y.max(f.bottom * scale);
@@ -718,28 +720,39 @@ impl Doc {
                         p.y = y;
                         y += p.height;
                     }
+                    if pe_c == tc && !invisible {
+                        y += attrs.space_after * scale;
+                    }
                     if c + chars >= pe_c {
                         float = Some(f);
                     }
                     paras.extend(pieces);
                 }
                 (Some(cap), None) => {
+                    if y > 0.0 {
+                        y += attrs.effective_space_before(term.size) * scale;
+                    }
                     let top = y;
                     let pieces = layout_with_cap(ctx, &spec, cap, local(c), y);
                     y = pieces.iter().map(|p| p.y + p.height).fold(y, f32::max);
                     if c + 1 + cap.beside >= pe_c && let Some(f) = Float::after(&cap, top / scale) {
-                        y = top + cap.beside_height * scale;
+                        y = top + (cap.beside_height + if pe_c == tc { attrs.space_after } else { 0.0 }) * scale;
                         float = Some(f);
+                    } else if pe_c == tc {
+                        y += attrs.space_after * scale;
                     }
                     paras.extend(pieces);
                 }
                 (None, None) => {
                     if at_para_start && y > 0.0 && !invisible {
-                        y += attrs.kind.space_before(term.size) * scale;
+                        y += attrs.effective_space_before(term.size) * scale;
                     }
                     let mut p = layout_piece(ctx, &spec, local(c), local(pe_c), y);
                     p.starts_paragraph = at_para_start;
                     y += p.height;
+                    if pe_c == tc && !invisible {
+                        y += attrs.space_after * scale;
+                    }
                     paras.push(p);
                 }
             }

@@ -68,6 +68,10 @@ pub const SUBHEADING_SCALE: f32 = 1.22;
 pub const HEADING3_SCALE: f32 = 1.1;
 /// Deepest list nesting level (0 = top level, 3 = fourth level).
 pub const MAX_LIST_INDENT: u8 = 3;
+/// Space added by "Add space before/after paragraph", in page points.
+pub const DEFAULT_PARA_SPACE: f32 = 10.0;
+/// Largest paragraph spacing accepted in Custom spacing, in page points.
+pub const MAX_PARA_SPACE: f32 = 200.0;
 
 /// Paragraph formatting. It lives on the paragraph's terminating character (`\n` or `\f`), like
 /// Word keeps it on the paragraph mark; joining paragraphs carries the first's onto the surviving
@@ -83,15 +87,33 @@ pub struct ParaAttrs {
     /// Nesting level of a list item (0 = top level, up to `MAX_LIST_INDENT`).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub indent: u8,
+    /// Explicit space before the paragraph, in page points (`None` uses `kind.space_before()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_before: Option<f32>,
+    /// Space after the paragraph, in page points (`0.0` = none).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub space_after: f32,
 }
 
 fn is_zero_u8(n: &u8) -> bool {
     *n == 0
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 impl Default for ParaAttrs {
     fn default() -> Self {
-        Self { align: Align::Left, spacing: 1.0, list: ListKind::None, kind: ParaKind::Body, indent: 0 }
+        Self {
+            align: Align::Left,
+            spacing: 1.0,
+            list: ListKind::None,
+            kind: ParaKind::Body,
+            indent: 0,
+            space_before: None,
+            space_after: 0.0,
+        }
     }
 }
 
@@ -172,19 +194,37 @@ impl ParaAttrs {
         self.kind != ParaKind::Body
     }
 
+    /// Effective space before this paragraph in page points (explicit override, else the kind's default).
+    pub fn effective_space_before(&self, base: f32) -> f32 {
+        self.space_before.unwrap_or_else(|| self.kind.space_before(base)).max(0.0)
+    }
+
+    /// Set space before in page points; matching the kind's built-in gap clears the override.
+    pub fn set_space_before(&mut self, pts: f32, base: f32) {
+        let pts = pts.clamp(0.0, MAX_PARA_SPACE);
+        self.space_before = if (pts - self.kind.space_before(base)).abs() < 0.001 { None } else { Some(pts) };
+    }
+
+    /// Set space after in page points.
+    pub fn set_space_after(&mut self, pts: f32) {
+        let pts = pts.clamp(0.0, MAX_PARA_SPACE);
+        self.space_after = if pts < 0.001 { 0.0 } else { pts };
+    }
+
     /// Set the paragraph's structural kind: titles and headings leave any list, and a chapter title
     /// centres itself (turning back into body text returns a chapter title to left alignment).
     pub fn set_kind(&mut self, kind: ParaKind) {
         match kind {
             ParaKind::ChapterTitle => {
-                *self = ParaAttrs { kind, align: Align::Center, list: ListKind::None, indent: 0, ..*self };
+                *self = ParaAttrs { kind, align: Align::Center, list: ListKind::None, indent: 0, space_before: None, ..*self };
             }
             ParaKind::Title | ParaKind::Subtitle | ParaKind::Heading | ParaKind::Subheading | ParaKind::Heading3 => {
-                *self = ParaAttrs { kind, align: Align::Left, list: ListKind::None, indent: 0, ..*self };
+                *self = ParaAttrs { kind, align: Align::Left, list: ListKind::None, indent: 0, space_before: None, ..*self };
             }
             ParaKind::Body => {
                 let align = if self.kind == ParaKind::ChapterTitle { Align::Left } else { self.align };
-                *self = ParaAttrs { kind: ParaKind::Body, align, ..*self };
+                let space_before = if self.kind.space_before(1.0) > 0.0 { None } else { self.space_before };
+                *self = ParaAttrs { kind: ParaKind::Body, align, space_before, ..*self };
             }
         }
     }
@@ -735,11 +775,17 @@ impl Doc {
         }
     }
 
+    /// Style of the terminator of the paragraph containing char `c`.
+    pub fn para_term_at(&self, c: usize) -> &Style {
+        let clamped = c.min(self.total_chars().saturating_sub(1));
+        let b = self.char_to_byte(clamped);
+        let (tc, _) = self.term_from(clamped, b);
+        &self.flow.styles[tc.min(self.flow.styles.len() - 1)]
+    }
+
     /// Format of the paragraph containing char `c`.
     pub fn para_attrs_at(&self, c: usize) -> ParaAttrs {
-        let b = self.char_to_byte(c.min(self.total_chars().saturating_sub(1)));
-        let (tc, _) = self.term_from(c.min(self.total_chars().saturating_sub(1)), b);
-        self.flow.styles[tc.min(self.flow.styles.len() - 1)].para
+        self.para_term_at(c).para
     }
 
     /// Which page the caret at flow position `c` is on. A position on a soft page boundary belongs

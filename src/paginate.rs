@@ -113,10 +113,13 @@ impl Doc {
 
             // Beside a cap above: the paragraph's first lines go there, the rest on below it.
             if let Some(f) = float.take() {
-                if y < f.bottom - 0.5 && cap.is_none() && self.picture_in(c, tc).is_none() && term.para.kind == crate::model::ParaKind::Body {
+                let before = if at_para_start { term.para.effective_space_before(term.size) } else { 0.0 };
+                if y + before < f.bottom - 0.5 && cap.is_none() && self.picture_in(c, tc).is_none() && term.para.kind == crate::model::ParaKind::Body {
+                    y += before;
                     let (chars, h) = self.beside_cap(ctx, (c, b), (tc, tb), f.bottom - y, f.indent);
                     y += h;
                     if c + chars >= tc {
+                        y += term.para.space_after;
                         float = Some(f);
                         match after(tc, tb) {
                             Ok(next) => (c, b) = next,
@@ -133,15 +136,19 @@ impl Doc {
 
             // A drop cap and the lines beside it stay together; the rest goes on like other text.
             if let Some(cap) = cap {
-                if y + cap.height > limit && (c, b) != (c0, b0) {
+                let before = if y > 0.0 { term.para.effective_space_before(term.size) } else { 0.0 };
+                if y + before + cap.height > limit && (c, b) != (c0, b0) {
                     return (Span { start: c0, end: c, bstart: b0, bend: b, hard: false, contents: None }, Some((c, b)));
                 }
+                y += before;
                 let top = y;
                 y += cap.height;
                 let rest = c + 1 + cap.beside;
                 if rest >= tc && let Some(f) = Float::after(&cap, top) {
-                    y = top + cap.beside_height;
+                    y = top + cap.beside_height + term.para.space_after;
                     float = Some(f);
+                } else if rest >= tc {
+                    y += term.para.space_after;
                 }
                 if rest < tc {
                     b += self.flow.text[b..].char_indices().nth(rest - c).map_or(tb - b, |(o, _)| o);
@@ -157,7 +164,8 @@ impl Doc {
 
             // Lay out the paragraph (a window of it, if it is huge) and see how much of it fits.
             let invisible = tc == c && is_break;
-            let before = if at_para_start && y > 0.0 && !invisible { term.para.kind.space_before(term.size) } else { 0.0 };
+            let before = if at_para_start && y > 0.0 && !invisible { term.para.effective_space_before(term.size) } else { 0.0 };
+            let after_space = if !invisible { term.para.space_after } else { 0.0 };
             let y_para = y + before;
             let mut window = WINDOW;
             let (ec, eb, rows, height) = loop {
@@ -193,7 +201,7 @@ impl Doc {
             let nothing_fits_on_empty_page = rows_fit == 0 && (c, b) == (c0, b0);
             let empty_para = ec == c;
             if whole || (nothing_fits_on_empty_page && empty_para) {
-                y = y_para + height;
+                y = y_para + height + after_space;
                 match after(tc, tb) {
                     Ok(next) => (c, b) = next,
                     Err(page) => return page,

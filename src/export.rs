@@ -550,12 +550,16 @@ impl Body {
                 let _ = write!(ppr, "<w:numPr><w:ilvl w:val=\"{ilvl}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>");
             }
         }
-        let before = if self.at_page_start { 0.0 } else { attrs.kind.space_before(term.size) };
+        let before = if self.at_page_start { 0.0 } else { attrs.effective_space_before(term.size) };
+        let after = attrs.space_after;
         let has_line = (attrs.spacing - 1.0).abs() > 0.001;
-        if before > 0.0 || has_line {
+        if before > 0.0 || after > 0.0 || has_line {
             ppr.push_str("<w:spacing");
             if before > 0.0 {
                 let _ = write!(ppr, " w:before=\"{}\"", twips(before));
+            }
+            if after > 0.0 {
+                let _ = write!(ppr, " w:after=\"{}\"", twips(after));
             }
             if has_line {
                 let _ = write!(ppr, " w:line=\"{}\" w:lineRule=\"auto\"", (attrs.spacing * 240.0).round() as i32);
@@ -1107,6 +1111,26 @@ mod tests {
         assert!(xml.contains("<w:ilvl w:val=\"1\"/>"), "nested list level written");
         assert!(xml.contains("<w:strike/>"), "checked item is struck through");
         assert!(numbering.contains("\u{2610}") && numbering.contains("\u{2611}"), "checkbox markers in numbering.xml");
+    }
+
+    #[test]
+    fn paragraph_space_before_and_after_export_to_word() {
+        let st = Style::new("Arial");
+        let mut d = doc_with("First\nSecond\n", st.clone());
+        let mut p0 = ParaAttrs::default();
+        p0.set_space_before(10.0, st.size);
+        p0.set_space_after(8.0);
+        let mut p1 = ParaAttrs::default();
+        p1.set_space_before(14.0, st.size);
+        p1.set_space_after(6.0);
+        d.flow.styles[5].para = p0;
+        d.flow.styles[12].para = p1;
+        let bytes = to_docx(&d).unwrap();
+        let xml = read_part(&bytes, "word/document.xml").unwrap();
+        // First paragraph is at page start so w:before collapses, while w:after (8pt = 160 twips) stays.
+        assert!(xml.contains("<w:spacing w:after=\"160\"/>"), "first para spacing: {xml}");
+        // Second paragraph gets both w:before (14pt = 280 twips) and w:after (6pt = 120 twips).
+        assert!(xml.contains("<w:spacing w:before=\"280\" w:after=\"120\"/>"), "second para spacing: {xml}");
     }
 
     #[test]
