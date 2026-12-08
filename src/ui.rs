@@ -98,7 +98,7 @@ impl BarPlace {
 /// Widest the docks get.
 pub const DOCK_MAX_W: f32 = 1180.0;
 /// The toolbar's groups of tools, in the order they show; the last ones go into "⋯" first.
-/// File, font, letters, paragraph, page and insert, note and find, Claude and scenes.
+/// File, font, letters, paragraph, page and insert, note and find, scenes.
 pub const GROUPS: usize = 7;
 /// Room between two tools, or two groups.
 const TOOL_GAP: f32 = 8.0;
@@ -1112,22 +1112,12 @@ impl App {
                     out.add_note |= ui.add_enabled(can, egui::Button::new("Note")).on_hover_text("Attach a note to the selection or line (Ctrl+Alt+N)").clicked();
                     out.find |= ui.button("Find").on_hover_text("Search (Ctrl+F)").clicked();
                 }
-                _ if self.claude => {
-                    ui.add_enabled_ui(can, |ui| self.claude_menu(ui));
+                _ if self.claude || self.cloud.server.is_some() => {
                     self.scene_menu(ui);
                 }
-                // In the browser Claude is not asked from the page, but Caprice's server paints
-                // scenes (R33): the Scene menu is there, and Claude's shown, so nothing seems lost.
-                _ if self.cloud.server.is_some() => {
-                    let later = "Comes to the browser version later";
-                    ui.add_enabled(false, egui::Button::new("Claude")).on_disabled_hover_text(later);
-                    self.scene_menu(ui);
-                }
-                // Nowhere to send a painting either (tests without a server).
+                // Nowhere to send a painting (tests without a server).
                 _ => {
-                    let later = "Comes to the browser version later";
-                    ui.add_enabled(false, egui::Button::new("Claude")).on_disabled_hover_text(later);
-                    ui.add_enabled(false, egui::Button::new("Scene")).on_disabled_hover_text(later);
+                    ui.add_enabled(false, egui::Button::new("Scene")).on_disabled_hover_text("Comes to the browser version later");
                 }
             }
         });

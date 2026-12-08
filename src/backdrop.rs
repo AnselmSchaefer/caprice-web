@@ -481,6 +481,7 @@ impl App {
     }
 
     /// Paint the scene the passage `a..b` describes, for the paragraph it starts in.
+    #[cfg(test)]
     pub fn paint_passage(&mut self, ctx: &egui::Context, a: usize, b: usize) {
         let passage = self.selected_passage(a, b);
         if !passage.trim().is_empty() {

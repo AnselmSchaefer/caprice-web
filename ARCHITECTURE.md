@@ -4,7 +4,7 @@ How Caprice is put together, and the rules that hold it together. The rules (§4
 read before changing anything: each says what depends on what, what to check when touching it, and
 which tests guard it. Keep this file true: a change that alters a rule updates it in the same commit.
 
-*Last brought up to date: 2026-11-18 (a phone on its side: its docks, the width filled, the docks away while writing, R32).*
+*Last brought up to date: 2026-12-08 (Claude menu and its pen, review, What next and story notes removed).*
 
 ---
 
@@ -15,11 +15,9 @@ the pages before and after it as piles, and turns pages with an animation ("Book
 book; "Paperstack": sliding into the pile). Post-its stick out of the page's edge. Chapters get
 titles, drop caps and contents pages; headers and footers in a few looks, page numbers that can
 start again or be left off some pages, and text boxes placed anywhere on a page. It saves `.caprice` (JSON), exports `.docx`, and prints, to a
-printer or a PDF file, the pages as it shows them. Claude Code
-(the CLI) can review a passage drawn around with the pen or selected with the cursor, and paint scenes that show faintly behind the pages, each
-for its part of the story, drawing the people of the story's cast the same in every scene. On the
-left, Claude can review a chapter (mistakes, style, too thin, too wordy) and propose what could
-happen next.
+printer or a PDF file, the pages as it shows them. Claude can paint scenes that show faintly behind
+the pages, each for its part of the story, drawing the people of the story's cast the same in every
+scene.
 
 ---
 
@@ -86,7 +84,7 @@ cast (names, looks, sheets)  ──named_in(what is painted, or just before)─�
 | `again.rs` | In the browser: a page that lost its drawing (the GPU, taken by a phone in the background) loads again, back at the story, caret and device it had (R31) |
 | `versions.rs` | Autosaving a story with a file; versions of every story kept in the data folder; the Versions window |
 | `print.rs` | The Print window; pages drawn into a PDF (krilla) from `PageLayout::ink`; printers and jobs through CUPS (`Spooler`) |
-| `claude.rs` | Pen loop or cursor selection → passage → `claude -p` → streamed answer panel, a conversation; story notes |
+| `claude.rs` | Running the installed Claude Code CLI (`claude -p`) on a background thread for desktop scenes and cast sheets |
 | `backdrop.rs` | Scenes Claude paints (SVG), pinned to the story, faintly behind the pages; the Scene menu and list |
 | `motion.rs` | Scenes that move a little: the parts Claude marks by id (drift, wing, sway, smoke, flicker, shimmer), rendered apart from the still picture and moved every frame; and the kinds a theme of one's own may use besides (float, twinkle, pulse, wander, spin, and areas of snow, rain, fireflies, leaves, bubbles or embers that Caprice fills) |
 | `own.rs` | Themes of the writer's own (R35): one SVG drawing read into its desk, pieces and carrier (`Pack`), checked on import with the reasons in plain words (`check`), its palette taken from its picture (`palette_of`); the shelf of them in the data folder (`Shelf`); importing and exporting drawings (never a program), deleting, the template, the guide and the import's report (`Workshop`) |
@@ -98,8 +96,6 @@ cast (names, looks, sheets)  ──named_in(what is painted, or just before)─�
 | `start.rs` | The welcome page when Caprice opens without a file: kinds of new story (`Kind`), the stories last opened with what they hold, the sheet flying to the desk; the list of stories last opened, kept in the data folder |
 | `peek.rs` | The cast peeking out from behind the page: the puppet asked of Claude, cut into parts, who peeks when, where they look, the peek drawn |
 | `scratchpad.rs` | The scratchpad: plain text saved with the document, in a window on the right |
-| `review.rs` | The Review window (upper left): a chapter or the selection read for mistakes, style, detail, wordiness; findings found again by their quote |
-| `ideas.rs` | The What next window (lower left): ways the story could go on from the caret, kept in the scratchpad |
 | `fonts.rs` | Installed fonts loaded on demand, a missing one drawn with a twin of the same widths |
 | `theme.rs` | The themes (`Theme`, `Palette`): colours and egui visuals around the page, the palette in use (`pal`), fading from one to the next, the choice kept in the data folder (a theme's name, or one of the writer's own by its id); the page's own `PAPER` and `INK` |
 | `eggs.rs` | What is hidden in the magic themes: in the Magic Garden a plant a chapter growing on the desk and a balloon flying in each new chapter title; in the Magic City a street of houses a chapter, a floor a page, and a dragon flying a new title in held in its feet; in the Magic Sea a ship a chapter, built in a yard a part a page and launched into the bay when the next chapter begins; in the Magic Forest (`eggs/forest.rs`) an old forest at night with a swarm of lanterns, a lantern a page, each chapter's swarm becoming a big lantern on a branch near the page; in the Magic Reef (`eggs/reef.rs`) a sunlit sea with a coral a chapter, a branch a page, spawning and taking in a shoal of fish when the next chapter begins, and an octopus swimming down from above with each new title; in the Magic Snow (`eggs/snow.rs`) a frozen lake at the foot of a snowy hillside and an igloo a chapter spread about the hillside, a brick a page cut out of the lake and floated onto it, the igloo finished and lit inside when the next chapter begins; in the Magic Vineyard (`eggs/vineyard.rs`) a vineyard on rolling hills on a golden afternoon, a stretch of vines a chapter, a bunch of grapes a page, the stretch before turning gold and red and dropping its leaves when the next chapter begins, and now and then a murmuration of starlings; the country it lies in is `eggs/country.rs`; and a theme of the writer's own (`eggs/own.rs`, R35): its picture covering the desk and moving, a piece a chapter, a stage a page, finished when the next chapter begins, its carrier bringing new titles; or one that is a program (`eggs/program.rs`, R36) |
@@ -342,14 +338,15 @@ paginating).
 - A look's peek (`Look::peek`, an SVG) and whether the cast peeks (`Doc::peeks`, on unless turned
   off: older files peek) are left out of the file while unused (R28).
 - The garden (`Doc::garden`, R30) is not in the file: a story opened is counted from its pages.
-  Older files hold it as `garden`; it is no longer read, and dropped with the next save.
+  Older files hold it as `garden`, and notes for the removed Claude menu as `story_notes`; neither
+  is read any more, and both are dropped with the next save.
 - Tests: `roundtrip_keeps_text_styles_breaks_and_setup`, `version_1_files_still_load_as_separate_pages`,
   `a_peek_and_whether_the_cast_peeks_are_saved_and_older_files_peek`,
   `files_from_before_footers_keep_their_page_numbers_as_a_footer`,
   `chapter_titles_are_saved_and_older_files_have_none`,
   `the_contents_setting_is_saved_opened_and_exported_through_the_app`,
   `an_older_files_one_scene_opens_pinned_to_the_start_of_the_story`,
-  `story_notes_are_saved_and_sent_with_questions_about_the_story_but_not_corrections`,
+  `older_files_with_story_notes_still_open_and_drop_them_on_save`,
   `the_scratchpad_stays_on_the_right_as_it_is_while_pages_turn_and_is_saved`,
   `a_scene_that_names_someone_in_the_cast_is_painted_with_their_look_and_model_sheet`,
   `a_story_opened_again_shows_its_chapters_and_pages_as_they_are_not_as_they_once_were`,
@@ -368,8 +365,8 @@ a `TOC` field (Caprice's page numbers are only its cached result, and Word updat
   change. Check the output with LibreOffice (`CAPRICE_SAMPLE_OUT=out.docx cargo test sample_docx`,
   then `soffice --headless --convert-to pdf out.docx`). Not yet checked in Microsoft Word itself.
 - Scenes are not exported (decided: they are a writing aid, too faint to print).
-- Story notes, the scratchpad and the cast are not exported (decided: notes to Claude and to
-  oneself, not part of the book). Nor is the garden (R30): it is the app's, not the book's.
+- The scratchpad and the cast are not exported (decided: notes to oneself and to Claude, not part
+  of the book). Nor is the garden (R30): it is the app's, not the book's.
 - Headers and footers are Word's header and footer parts, their fields Word's (`PAGE`,
   `STYLEREF "Heading 1"`), their looks paragraph borders, shading, a "❦" and an
   ellipse shape (module comment of `export.rs`); Facing pages are odd and even headers
@@ -421,51 +418,10 @@ Re-check every one after upgrading egui.
 `#[ignore]` (`live_*`). Calls run `claude -p` with no tools, user settings only, no MCP, no saved
 session, in the temp dir.
 
-### R13 — Asking Claude: circling with the pen, or selecting with the cursor
+### R13 — (Removed: Claude menu)
 
-With Claude on (`App::pen`), `App::picking` says how a passage is picked, chosen in the toolbar's
-Claude menu:
-
-- **Circle:** `pen_surface` takes the drags and draws loops; the editor surface is drawn but not
-  interactive (`circling()`), so drags never select. A loop stays on one page.
-- **Cursor:** the editor works as always, so a selection can be dragged over several pages (R5).
-  Letting go of a drag that left a selection (`sel_drag`, a double or triple click too) offers the
-  commands for it (`offer_commands`), a `Lasso` with no points, only `caught`.
-- Either way the commands come from the one `Lasso` menu; anything new there must work for both.
-- **The menu's text fields take the typing, never the passage.** The passage is still selected
-  while the menu is open, so a keystroke that reaches the editor replaces it. Whichever field the
-  menu shows takes focus the first frame it shows (`menu_shown`). A button that swaps the menu for
-  another step (Connect the scenes → `bridging`) must stop drawing the menu that frame (`return`),
-  or a field further down takes the focus and is gone the next frame.
-- **Claude is sent only the marked passage**, never other text of the document: the writer
-  decides what Claude sees by what they circle or select. The Review and What next windows (R19)
-  are the one exception, and keep its point: their button names what it sends before it is sent. Added to it are only what the writer
-  wrote for Claude: the note typed for Connect the scenes, and the story notes (`Doc::story_notes`)
-  with every command about the story (`knows_story`), not with corrections (Fix, Grammar). It is
-  built in one place, `App::prompt`, and kept in `Answer::first`. Connecting the scenes
-  (`Command::Bridge`) expects the passage to hold both scenes, and Claude finds the gap in it.
-  (It once also sent 12,000 chars of story on each side, which for most stories was all of it.)
-- **An answer is a conversation.** `claude -p` keeps nothing between calls (we pass
-  `--no-session-persistence`), so every reply sends `Answer::sent()`: the first prompt again,
-  then each earlier answer and reply. A new kind of follow-up adds its instruction there.
-  `follow_up` stops the answer being written before starting the next.
-- **An answer that can take the passage's place** is `Answer::rewrites()`: Fix and Grammar, or a
-  draft (`draft`, from Draft it: the passage again with the gap filled, shown as a diff; a reply
-  to a draft asks for it revised). Claude sometimes answers a draft with only the new part, which
-  would replace both scenes: the request names the passage's first and last words, and Apply is
-  off unless the draft keeps them (`keeps_ends`). Apply and
-  Pin as note both need the passage unchanged since it was asked about (`unchanged`): the range
-  is not moved with edits. A pinned answer is a post-it like any other (R7, saved, a Word comment).
-- Tests: `claude_is_sent_only_the_marked_text_whatever_it_is_asked` (a new command or follow-up
-  goes into it), `a_loop_drawn_with_the_pen_selects_the_text_inside_it`,
-  `circling_with_the_pen_takes_drags_away_from_the_cursor`,
-  `asking_claude_by_cursor_offers_the_commands_for_a_selection_over_two_pages`,
-  `connecting_two_scenes_sends_the_marked_scenes_with_the_writers_note`,
-  `replying_to_claude_sends_the_conversation_so_far`,
-  `a_draft_fills_the_gap_in_the_marked_scenes_in_one_undo_step`,
-  `a_reply_to_a_draft_asks_for_it_revised`,
-  `pinning_an_answer_puts_it_on_a_post_it_over_the_passage_once`,
-  `story_notes_are_saved_and_sent_with_questions_about_the_story_but_not_corrections`.
+The toolbar's Claude menu (pen lasso, cursor selection commands, answer panel, story notes) was
+removed from Caprice Web; only `claude::run_claude` stays for desktop scenes and cast sheets.
 
 ### R14 — Scenes: one per pin, each covering the story up to the next; the caret's shows
 
@@ -614,7 +570,7 @@ many as fit the text area above the counter), and two drawings must agree with i
 
 ### R16 — Windows float over the pages, and what happens over them is theirs
 
-The scratchpad, the review, the ideas, Claude's answer, the story notes, the scene panels, the cast, Print, Versions and Document info are egui windows
+The scratchpad, the scene panels, the cast, Print, Versions and Document info are egui windows
 over the pages. They belong to the window, not to a page, so turning pages leaves them as they are. The
 scratchpad's text is the document's (`Doc::scratchpad`, saved, R9); whether it shows is the app's.
 
@@ -648,8 +604,8 @@ scratchpad's text is the document's (`Doc::scratchpad`, saved, R9); whether it s
   ran past the second row's edge, and at some widths it moved back and forth between two rows
   every frame. Guarded by `the_toolbar_settles_at_every_width_and_its_second_row_holds_its_tools`.
   The second row closes on a click on the pages, but not on one in a menu opened from it (a popup
-  is on a higher layer); the search bar goes under it (`tools_bottom`). All the tools take about
-  1020 points, about 1090 while a scene is painted (the Claude group grows), so they fit in the
+  is on a higher layer); the search bar goes under it (`tools_bottom`). All the tools take under
+  1020 points, a little more while a scene is painted (the Scene group grows), so they fit in the
   test window (`Harness`, 1240 wide, where the dock is its widest, `DOCK_MAX_W`) and the tests
   reach every menu; `Harness::width` narrows it. A new tool that makes them too wide shows as a
   test failing to find a menu of the last group ("Scene"). A new toggle goes in the page bar (like Fit and Scratchpad)
@@ -754,15 +710,15 @@ undoable and not pinned to the text.
 
 - **Who is in a scene comes from its subject** (`Doc::named_in`: the passage or the description
   painted), from the paragraphs just before a passage that names no one (below), or from the
-  writer's choice (`people_for`). Only the subject and the cast are sent, so, as in R13, Claude
-  sees only what the writer marked plus what the writer wrote for Claude. Every way of painting
+  writer's choice (`people_for`). Only the subject and the cast are sent, so Claude sees only what
+  the writer asked to paint plus what the writer wrote for Claude. Every way of painting
   goes through `paint_with` → `scene_prompt`; a new one must too.
 - **A passage that names no one carries on those named just before it** (`carried_people`): the
   sentences before it in its own paragraph (a scene may begin partway into one), else the
   nearest paragraph before it that names anyone, `CARRY_BACK` paragraphs back at most, never across
   a break in the story (chapter title, page break, an empty or starred line). Only passages carry;
   a description is all the writer wants painted. It reads text the passage does not hold, but only
-  to choose among the cast: that text is never sent (R13).
+  to choose among the cast: that text is never sent.
 - **A scene keeps who it was painted with** (`Scene::people`, by name, saved), set when its
   painting arrives (`Job::people`), so a stopped or failed painting changes nothing. The list of
   scenes shows them; choosing others there (`chosen`) makes every later painting of that scene
@@ -805,32 +761,9 @@ this one.
 - Tests: `up_and_down_from_the_start_of_a_wrapped_line_move_one_line`,
   `arrow_keys_treat_a_drop_cap_and_the_line_beside_it_as_one_line`.
 
-### R19 — Review and What next: the button names what is read; findings are found again by their words
+### R19 — (Removed: Review and What next)
 
-Two windows on the left (`review::left_dock`: the review above, the ideas below), opened from the
-Claude menu, not saved as open, their results not saved either.
-
-- **What is sent is named on the button that sends it**, so the writer still decides what Claude
-  reads (R13). Review: the selection, else the caret's chapter (from its title to the next), else
-  the whole story, at most `review::MOST` chars (whole paragraphs around the caret beyond that), in
-  `review_stretch`, which both the label and `start_review` use. What next: the story before the
-  caret (`ideas_from`, at most `ideas::BACK`, from a paragraph's start; the tip says how many
-  words), the story notes, the writer's wish, and the scratchpad while "Use the scratchpad" is
-  ticked. Never text after the caret.
-- **A finding holds the words it is about, not a range.** The text is edited while the findings
-  show, so `find_quote` looks for the quote each frame, the place nearest where the stretch began
-  if it is there more than once; a finding whose words are gone cannot be shown or applied.
-  Applying goes through `replace_range` (R1: one undo step). The review asks for a quote short
-  enough to be found, and copied exactly.
-- **Both read Claude's whole reply as a JSON array** (`claude::json_list`, tolerant of words or a
-  code fence around it), through `claude::Pending`, a request on a thread that stops when dropped.
-  Unknown kinds and empty entries are left out (`parse`).
-- An idea is kept by adding it to the end of the scratchpad (saved, R9), not on a post-it: it is
-  about where the story goes, not about a passage.
-- Tests: `the_review_reads_the_carets_chapter_shows_what_it_found_and_applies_a_fix_in_one_undo_step`,
-  `what_next_reads_the_story_before_the_caret_and_keeps_an_idea_in_the_scratchpad`, and in
-  `review.rs` / `ideas.rs` the parsing (`findings_are_read_from_the_reply_whatever_is_around_it`,
-  `ideas_are_read_from_the_reply_whatever_is_around_it`).
+The Review (`review.rs`) and What next (`ideas.rs`) windows belonged to the removed Claude menu.
 
 ### R20 — Print draws what the screen draws, from the same layout
 
@@ -863,8 +796,7 @@ printed page breaks, wraps and justifies where the page shown does.
   printer row, "Save PDF" downloads the pages (R31), and "Print…" opens the same PDF in a new tab
   (`platform::show_pdf`), whose viewer prints with the browser's own dialog. Checked by
   `web/smoke.mjs`.
-- Ctrl+P opens it, but not with Shift: Ctrl+Shift+P takes up the pen (guarded by
-  `a_loop_drawn_with_the_pen_selects_the_text_inside_it`).
+- Ctrl+P opens it (without Shift).
 - Tests: `ctrl_p_prints_the_page_shown_on_the_default_printer`,
   `print_sends_copies_of_some_pages_to_the_printer_chosen_from_the_menu`,
   `with_no_printer_set_up_print_says_so_and_saves_every_page_as_a_pdf`,
@@ -1721,14 +1653,12 @@ them; it asks `platform` instead, whose desktop half does what Caprice always di
   the clipboard's text read when the writer asks (`read_clipboard`: in the browser
   `navigator.clipboard`, which may ask the writer first, so it answers on a channel). Tests put
   both there (`put_html_on_clipboard`, `put_text_on_clipboard`) and never reach the system's (R37).
-- **Claude cannot be asked from the browser itself** (it needs a server, `WEB_PLAN.md` step 6):
-  `platform::CLAUDE` is false there, and so `App::claude`. The Claude menu is then shown greyed
-  ("Comes to the browser version later"), and Ctrl+Shift+P takes up no pen. Scenes are the
-  exception: with Caprice's server (`App::cloud.server`) the Scene menu is there, and Caprice's
-  server paints them for writers signed in (R14, R33); signed out, painting is off and scenes
-  already in a story still show. Without a server (tests) both menus are greyed. The cast's model
-  sheets are still drawn only by Claude Code. When step 6 comes, `CLAUDE` turns true there.
-  Tests: `where_claude_cannot_be_asked_its_menus_and_the_pen_are_off`,
+- **The local Claude Code CLI does not run in the browser**: `platform::CLAUDE` is false there, and
+  so `App::claude`. With Caprice's server (`App::cloud.server`) the Scene menu is there, and
+  Caprice's server paints scenes for writers signed in (R14, R33); signed out, painting is off and
+  scenes already in a story still show. Without a server (tests) the Scene menu is greyed. The
+  cast's model sheets are still drawn only by Claude Code.
+  Tests: `there_is_no_claude_menu_and_without_a_server_or_cli_the_scene_menu_is_off`,
   `in_the_browser_signed_out_no_scene_is_painted_and_nothing_is_asked`.
 - **Nothing is evaluated from a string in the browser**, so the Content-Security-Policy forbids
   it: `script-src 'self' 'wasm-unsafe-eval'` and the hashes of the page's inline scripts and
@@ -3125,7 +3055,7 @@ scrolling must not move the pages (R16); its stored text in `Doc` and `DocFile` 
 through `ui::window_width`, and `ui::finger_close` first in its contents if it has a cross (R32).
 
 **Something new sent with a scene** (like the cast): build it in `scene_prompt` from the subject
-only (R13, R17), check it in `Backdrop::asked` in a test.
+only (R17), check it in `Backdrop::asked` in a test.
 
 **A new kind of story on the welcome page:** a `Kind` variant in `ALL` and each match (`setup`,
 `body`, `fonts`, `title`, `about`); a test that begins one and checks its pages and first text (R27).
@@ -3545,6 +3475,11 @@ result sent back, a stand-in answer in `api.test.mjs` and in `cloud::stand_in` (
   font and size, so a paste does not bring Arial or 11 pt into a novel. Markdown is read as such
   only when asked (Insert › Paste as Markdown): a star in prose is not emphasis. A PDF puts only
   plain text on the clipboard; nothing is recovered from it (R37).
+- **2026-12-08 — The Claude menu is removed from Caprice Web.** The toolbar's Claude menu (pen
+  lasso, cursor commands, answer panel, story notes, Review and What next) stayed greyed out in the
+  browser; removing it and its modules (`review.rs`, `ideas.rs`, the UI and conversation parts of
+  `claude.rs`) leaves the Scene menu, Cast, and theme creation untouched. Older `.caprice` files
+  holding `story_notes` still open and drop the field on save (R9).
 - **No `.docx` import.** Export only.
 - **2026-12-06 — The server tells the page it is signed in, in a cookie it can read.** Signed in
   with Google in Ladybird, Caprice did not know: its note in `cloud.json` was in IndexedDB, which

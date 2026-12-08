@@ -163,8 +163,6 @@ pub struct DocFile {
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     peeks: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    story_notes: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     scratchpad: String,
     /// Which story this is, to keep its versions together wherever the file goes (`versions.rs`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -177,9 +175,9 @@ pub struct DocFile {
     /// Where page numbering changes (`numbers.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     numbers: Vec<crate::numbers::NumberMark>,
-    // Files once kept the most pages each chapter had had (`Doc::garden`), as "garden". It is no
-    // longer written, and read no more: a story opened shows its chapters and pages as they are,
-    // the same in every browser (R30).
+    // Files once kept the most pages each chapter had had (`Doc::garden`), as "garden", and notes
+    // for the removed Claude menu, as "story_notes". Neither is written or read any more; older
+    // files holding them still open (serde ignores them) and drop them on the next save (R9, R30).
 }
 
 fn yes() -> bool {
@@ -308,7 +306,6 @@ impl DocFile {
                 })
                 .collect(),
             peeks: doc.peeks,
-            story_notes: doc.story_notes.clone(),
             scratchpad: doc.scratchpad.clone(),
             id: String::new(),
             created: 0,
@@ -338,7 +335,6 @@ impl DocFile {
         if std::mem::take(&mut doc.setup.page_numbers) && !doc.setup.footer.is_on() {
             doc.setup.footer = crate::model::Band::page_numbers();
         }
-        doc.story_notes = self.story_notes;
         doc.scratchpad = self.scratchpad;
         doc.peeks = self.peeks;
         for mut c in self.cast {
