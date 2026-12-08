@@ -764,7 +764,6 @@ impl App {
                 Key::Y => return self.step_history(ctx, true),
                 Key::Enter => return self.insert_page_break(ctx),
                 Key::N if m.alt => return self.add_note(ctx),
-                Key::P if shift && self.claude => return self.toggle_pen(),
                 Key::L if shift => return self.set_list(ctx, ListKind::Bullet),
                 Key::Num0 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Body)),
                 Key::Num1 if m.alt => return self.set_para(ctx, |p| p.set_kind(ParaKind::Heading)),
@@ -791,7 +790,6 @@ impl App {
         }
         match key {
             Key::Escape if self.brush.is_some() => self.brush = None,
-            Key::Escape if self.pen && self.lasso.is_none() => self.toggle_pen(),
             Key::PageDown | Key::PageUp => {
                 // Jump to the start of the next / previous page.
                 let page = self.target;
@@ -1045,7 +1043,7 @@ impl App {
     // ------------------------------------------------------------------ the page surface
 
     /// Draw the page that is being edited, and handle clicking and dragging on it.
-    pub fn editor_surface(&mut self, ui: &mut egui::Ui, page_rect: Rect, i: usize, interactive: bool) {
+    pub fn editor_surface(&mut self, ui: &mut egui::Ui, page_rect: Rect, i: usize) {
         let ctx = ui.ctx().clone();
         let sc = self.scale_of(page_rect);
         let setup = &self.doc.setup;
@@ -1099,10 +1097,8 @@ impl App {
         if caret_here {
             let local = self.caret - start;
             let r = layout.caret_rect(local, self.prefer_next).translate(content.min.to_vec2());
-            if interactive {
-                let on_page = Rect::from_min_size(((r.min - page_rect.min) / sc).to_pos2(), r.size() / sc);
-                self.caret_seen = Some((self.caret, self.doc.version, on_page));
-            }
+            let on_page = Rect::from_min_size(((r.min - page_rect.min) / sc).to_pos2(), r.size() / sc);
+            self.caret_seen = Some((self.caret, self.doc.version, on_page));
             let now = ctx.input(|inp| inp.time);
             let phase = (now - self.blink_epoch) % 1.06;
             if phase < 0.53 && !ctx.egui_wants_keyboard_input() {
@@ -1139,9 +1135,6 @@ impl App {
             }
         }
 
-        if !interactive {
-            return;
-        }
         let boxes = self.box_hits(&ctx, page_rect, i);
         self.mouse(ui, &layout, content, i, picture, &boxes);
     }
@@ -1354,8 +1347,6 @@ impl App {
         }
         // With formatting taken up, letting go of a selection (or a click) puts it down there.
         let paint = released && self.sel_drag.is_some() && self.brush.is_some();
-        // Asking Claude by cursor, letting go of a selection offers the commands for it.
-        let offer = released && self.sel_drag.is_some() && !paint && self.pen && self.picking == crate::claude::Picking::Cursor;
         if !down {
             self.sel_drag = None;
         }
@@ -1382,9 +1373,6 @@ impl App {
         }
         if paint {
             self.paint_format(&ctx);
-        }
-        if let (true, true, Some(p)) = (offer, self.has_selection(), pos) {
-            self.offer_commands(p);
         }
     }
 

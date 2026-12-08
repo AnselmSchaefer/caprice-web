@@ -657,8 +657,6 @@ pub struct Doc {
     pub peeks: bool,
     /// The next id for someone of the cast or one of their looks.
     pub next_cast_id: u64,
-    /// What the writer wants Claude to know about the story whenever it is asked about it.
-    pub story_notes: String,
     /// The scratchpad's plain text, kept beside the story.
     pub scratchpad: String,
     /// Text boxes, bottom first: later ones lie on top of earlier ones in their layer.
@@ -692,7 +690,6 @@ impl Doc {
             cast: Vec::new(),
             peeks: true,
             next_cast_id: 1,
-            story_notes: String::new(),
             scratchpad: String::new(),
             boxes: Vec::new(),
             next_box_id: 1,

@@ -16,7 +16,6 @@ mod export;
 mod fileio;
 mod fonts;
 mod gallery;
-mod ideas;
 mod images;
 mod layout;
 mod making;
@@ -33,7 +32,6 @@ mod peek;
 mod platform;
 mod print;
 mod render;
-mod review;
 mod scratchpad;
 mod search;
 mod shelf;
@@ -263,22 +261,10 @@ pub struct App {
     pub resize: Option<images::ResizeDrag>,
     pub status_at: f64,
     pub title: String,
-    /// The pen is on: dragging on the page draws a loop around text to ask Claude about.
-    pub pen: bool,
-    /// Claude can be asked (`platform::CLAUDE`): without, its menus and the pen are off.
+    /// The local Claude Code CLI can be run (`platform::CLAUDE`): without, scenes go through Caprice's server.
     pub claude: bool,
-    /// How passages are picked with it on: circled with the pen, or selected with the cursor.
-    pub picking: claude::Picking,
-    pub lasso: Option<claude::Lasso>,
-    /// Claude's answer being shown, if any.
-    pub answer: Option<claude::Answer>,
-    /// The story notes window is open.
-    pub story_notes_open: bool,
     /// The scratchpad shows, on the right.
     pub scratchpad_open: bool,
-    /// The review and the ideas for what comes next, on the left.
-    pub review: review::Review,
-    pub ideas: ideas::Ideas,
     /// The scene Claude paints behind the pages, and the panel to describe it.
     pub backdrop: backdrop::Backdrop,
     /// The cast window, and the model sheet being drawn.
@@ -409,15 +395,8 @@ impl App {
             resize: None,
             status_at: f64::NEG_INFINITY,
             title: String::new(),
-            pen: false,
             claude: platform::CLAUDE,
-            picking: claude::Picking::Circle,
-            lasso: None,
-            answer: None,
-            story_notes_open: false,
             scratchpad_open: false,
-            review: review::Review::default(),
-            ideas: ideas::Ideas::default(),
             backdrop: backdrop::Backdrop::default(),
             cast_panel: cast::CastPanel::default(),
             dialog: None,
@@ -715,7 +694,6 @@ impl App {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
                 self.open(&ctx);
             }
-            // Not with Shift: Ctrl+Shift+P takes up the pen.
             if ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, Key::P)) {
                 self.open_print(&ctx);
             }
@@ -816,12 +794,11 @@ impl App {
                 ui.painter().extend(self.backdrop_shapes(&ctx, i, page_rect, &|p| p, 1.0, 1.0));
                 self.draw_bands(ui, page_rect, i);
                 self.text_boxes_behind(ui, page_rect, i);
-                self.editor_surface(ui, page_rect, i, !self.circling());
+                self.editor_surface(ui, page_rect, i);
                 self.text_boxes(ui, page_rect, i);
                 self.draw_notes(ui, page_rect, i);
                 self.draw_peek(ui, page_rect, i, false);
                 self.draw_carrier(ui, page_rect, i);
-                self.pen_surface(ui, page_rect, i);
             }
         } else if self.slides_in(base) && self.appearance == Appearance::Book {
             // A new page comes in from beyond the right edge of the window while the old one turns
@@ -852,8 +829,6 @@ impl App {
         self.page_bar(ui, area);
         self.search_bar(ui, area);
         self.picture_menu(&ctx);
-        self.answer_panel(&ctx);
-        self.story_notes_window(&ctx);
         self.scratchpad(&ctx);
         self.print_window(&ctx);
         self.versions_window(&ctx);
@@ -865,8 +840,6 @@ impl App {
         self.info_window(&ctx);
         self.keep_safe(&ctx);
         self.track_words(&ctx);
-        self.review_window(&ctx);
-        self.ideas_window(&ctx);
         self.scene_panel(&ctx);
         self.live_bar(&ctx);
         self.scene_list(&ctx);
@@ -1946,7 +1919,7 @@ mod tests {
 
     #[test]
     fn the_toolbar_settles_at_every_width_and_its_second_row_holds_its_tools() {
-        let labels = ["File", "Paragraph style", "Page", "Image", "Note", "Find", "Claude", "Scene", "Text colour", "More tools"];
+        let labels = ["File", "Paragraph style", "Page", "Image", "Note", "Find", "Scene", "Text colour", "More tools"];
         let tools = |h: &mut Harness| -> Vec<Option<egui::Rect>> {
             h.ctx.enable_accesskit();
             h.frames(1, vec![], Modifiers::NONE);
@@ -3207,84 +3180,6 @@ mod tests {
         assert!(b == anchor && a > 0 && a < h.app.doc.spans[0].end, "{a}..{b}");
     }
 
-    #[test]
-    fn a_loop_drawn_with_the_pen_selects_the_text_inside_it() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text("first line\nsecond line\nthird line");
-        h.key(Key::P, Modifiers::COMMAND | Modifiers::SHIFT);
-        assert!(h.app.pen);
-
-        // A loop around the second line (chars 11..22), drawn in screen points.
-        let ctx = h.ctx.clone();
-        let layout = h.app.page_layout(&ctx, 0, 1.0);
-        let (l, r) = (layout.caret_rect(11, true), layout.caret_rect(22, true));
-        let (x0, x1, y0, y1) = (l.left() - 4.0, r.right() + 4.0, l.top() + 1.0, l.bottom() - 1.0);
-        let rect = h.app.last_page_rect;
-        let sc = h.app.scale_of(rect);
-        let at = |x: f32, y: f32| rect.min + h.app.doc.setup.margin_origin() * sc + egui::vec2(x, y) * sc;
-        let corners = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1), at(x0, y0)];
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        h.frames(1, vec![egui::Event::PointerMoved(corners[0])], Modifiers::NONE);
-        h.frames(1, vec![button(corners[0], true)], Modifiers::NONE);
-        for w in corners.windows(2) {
-            for k in 1..=8 {
-                h.frames(1, vec![egui::Event::PointerMoved(w[0] + (w[1] - w[0]) * k as f32 / 8.0)], Modifiers::NONE);
-            }
-        }
-        h.frames(1, vec![button(corners[4], false)], Modifiers::NONE);
-        h.frames(2, vec![], Modifiers::NONE);
-        assert_eq!(h.app.selection(), (11, 22), "exactly 'second line'");
-        assert!(h.app.lasso.as_ref().is_some_and(|l| l.caught.is_some()), "the command menu is open");
-
-        // A corrected version replaces the passage in one undo step.
-        h.app.lasso = None;
-        h.app.fake_answer(11, 22, claude::Command::Grammar, "second line, fixed");
-        h.frames(2, vec![], Modifiers::NONE);
-        assert!(h.app.apply_answer(&ctx));
-        assert_eq!(h.app.doc.visible_text(), "first line\nsecond line, fixed\nthird line");
-        h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.doc.visible_text(), "first line\nsecond line\nthird line");
-
-        // Once the passage has been edited, the answer no longer replaces it.
-        h.app.fake_answer(11, 22, claude::Command::Grammar, "other");
-        h.frames(2, vec![], Modifiers::NONE);
-        h.app.toggle_pen();
-        h.click_in_page(egui::vec2(l.left() + 0.5, l.center().y));
-        h.type_text("my ");
-        assert!(!h.app.apply_answer(&ctx));
-    }
-
-    #[test]
-    fn asking_claude_by_cursor_offers_the_commands_for_a_selection_over_two_pages() {
-        let mut h = Harness::new();
-        pages_of_text(&mut h);
-        h.app.pick_by(claude::Picking::Cursor);
-        let height = h.app.doc.setup.content_size().y;
-
-        // A click alone selects nothing and asks nothing.
-        h.press_at(h.in_page(egui::vec2(100.0, height - 40.0)), true);
-        h.press_at(h.in_page(egui::vec2(100.0, height - 40.0)), false);
-        h.frames(2, vec![], Modifiers::NONE);
-        assert!(h.app.lasso.is_none() && !h.app.has_selection());
-
-        // Selected from near the end of the first page into the second, as without Claude.
-        h.press_at(h.in_page(egui::vec2(100.0, height - 40.0)), true);
-        let from = h.app.caret;
-        h.frames(1, vec![egui::Event::PointerMoved(h.in_page(egui::vec2(100.0, height + 60.0)))], Modifiers::NONE);
-        h.frames(40, vec![], Modifiers::NONE);
-        let at = h.in_page(egui::vec2(100.0, 100.0));
-        h.frames(1, vec![egui::Event::PointerMoved(at)], Modifiers::NONE);
-        assert!(h.app.lasso.is_none(), "no commands while still selecting");
-        h.press_at(at, false);
-        h.frames(2, vec![], Modifiers::NONE);
-        assert_eq!(h.shown(), 1);
-        let (a, b) = h.app.selection();
-        assert!(a == from && b > h.app.doc.spans[1].start, "{a}..{b}");
-        let caught = h.app.lasso.as_ref().and_then(|l| l.caught).map(|(a, b, _)| (a, b));
-        assert_eq!(caught, Some((a, b)), "the commands are offered for the whole selection");
-    }
-
     /// The rows of `text` painted this frame, each with whether its height shows in full
     /// (`Some(true)`), not at all (`Some(false)`), or cut by the clip (`None`).
     fn rows_shown(h: &Harness, text: &str) -> Vec<(String, Option<bool>)> {
@@ -3562,7 +3457,7 @@ mod tests {
     fn a_post_its_sheets_turn_back_as_well_as_forward() {
         let mut h = Harness::new();
         h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(TWO_SCENES);
+        h.type_text("They found the hatch open.");
         let text = "Idea one: the roofs. Edwin climbs through the hatch and finds something. ".repeat(6);
         h.app.doc.notes.push(model::Note { id: 50, start: 0, end: 4, text, color: 0 });
         h.frames(3, vec![], Modifiers::NONE);
@@ -3592,7 +3487,7 @@ mod tests {
     fn a_post_it_shows_whole_rows_and_the_rest_on_its_next_sheet() {
         let mut h = Harness::new();
         h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(TWO_SCENES);
+        h.type_text("They found the hatch open.");
         let text = "Idea one: the roofs. Edwin climbs through the hatch and finds something on the roof that the boy \
             left behind.\n\nIdea two: the church. They search all night and go to church in the morning as if \
             nothing had happened, and the grandfather is waiting.";
@@ -3670,82 +3565,6 @@ mod tests {
     }
 
     #[test]
-    fn the_review_reads_the_carets_chapter_shows_what_it_found_and_applies_a_fix_in_one_undo_step() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text("The zebra chapter\nNothing here.\nThe quokka chapter\nShe walked into teh room.");
-        let ctx = h.ctx.clone();
-        for title in [0, 32] {
-            h.app.set_caret(&ctx, title, false);
-            h.app.set_para(&ctx, |p| p.set_chapter_title(true));
-        }
-        h.app.set_caret(&ctx, 60, false);
-        h.click_widget("Claude");
-        h.click_widget("Review");
-        let at = h.widget_rect("Check this chapter").expect("the review shows");
-        assert!(at.left() < 1200.0 / 2.0 && at.top() < 900.0 / 2.0, "on the upper left: {at:?}");
-        h.click_widget("Check this chapter");
-        let asked = &h.app.review.asked;
-        assert!(asked.contains("The quokka chapter\nShe walked into teh room.") && !asked.contains("zebra"), "{asked}");
-
-        let reply = r#"[{"kind": "spelling", "quote": "teh", "fix": "the", "why": "A typo."},
-            {"kind": "detail", "quote": "She walked into", "fix": "", "why": "How does she walk in?"}]"#;
-        h.app.fake_review(reply);
-        h.frames(2, vec![], Modifiers::NONE);
-        assert!(h.painted_texts().contains("\u{203a} the"), "the correction shows");
-        assert_eq!(h.missing_glyphs(), Vec::<String>::new(), "every letter is in the font");
-        h.click_widget("Apply");
-        assert_eq!(h.app.doc.visible_text(), "The zebra chapter\nNothing here.\nThe quokka chapter\nShe walked into the room.");
-        assert_eq!(h.app.review.issues.len(), 1, "the one applied is gone");
-        h.key(Key::Z, Modifiers::COMMAND);
-        assert!(h.app.doc.visible_text().ends_with("into teh room."), "one undo takes it back");
-
-        // A finding without a correction shows its words in the text.
-        h.click_widget("“She walked into”");
-        assert_eq!(h.app.selection(), (51, 66));
-        assert_eq!(h.app.selected_text(), "She walked into");
-        // With a selection, the selection is what is read.
-        assert!(h.widget_rect("Check the selection").is_some());
-    }
-
-    #[test]
-    fn what_next_reads_the_story_before_the_caret_and_keeps_an_idea_in_the_scratchpad() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text("Mia found the hatch open. Edwin called up, but nobody answered.\nLater, at the church, the grandfather spoke.");
-        let ctx = h.ctx.clone();
-        h.app.set_caret(&ctx, 63, false);
-        h.app.doc.story_notes = "Edwin and Mia hide a boy in the attic.".into();
-        h.app.doc.scratchpad = "- the hatch\n- the church".into();
-        let story = h.app.doc.visible_text().to_owned();
-        h.click_widget("Claude");
-        h.click_widget("What next");
-        let at = h.widget_rect("Ideas for what comes next").expect("the ideas show");
-        assert!(at.left() < 1200.0 / 2.0 && at.top() > 900.0 / 2.0 - 60.0, "on the lower left: {at:?}");
-        h.click_widget("Where should it go? (optional: darker, more about Mia, a twist…)");
-        h.type_text("darker");
-        assert_eq!(h.app.doc.visible_text(), story, "the wish is not typed into the story");
-        h.click_widget("Ideas for what comes next");
-        let asked = &h.app.ideas.asked;
-        assert!(asked.contains("Mia found the hatch open. Edwin called up, but nobody answered."), "{asked}");
-        assert!(asked.contains("hide a boy") && asked.contains("- the church") && asked.contains("darker"));
-        assert!(!asked.contains("grandfather"), "nothing after the caret");
-
-        let reply = r#"[{"title": "The empty attic", "what": "The boy is gone.", "hook": "Where to?"}]"#;
-        h.app.fake_ideas(reply);
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("To scratchpad");
-        assert_eq!(h.app.doc.scratchpad, "- the hatch\n- the church\n\nIdea: The empty attic\nThe boy is gone.\n");
-        assert_eq!(h.app.doc.visible_text(), story);
-
-        // Asked again in an idea's direction, without the scratchpad once it is unticked.
-        h.click_widget("Use the scratchpad");
-        h.click_widget("More like this");
-        let asked = &h.app.ideas.asked;
-        assert!(asked.contains("More in this direction: The empty attic") && !asked.contains("- the church"), "{asked}");
-    }
-
-    #[test]
     fn scrolling_over_the_scratchpad_scrolls_it_and_not_the_page() {
         let mut h = Harness::new();
         pages_of_text(&mut h);
@@ -3764,200 +3583,6 @@ mod tests {
         assert_eq!(h.app.last_page_rect, page, "the page stays put");
         let field = h.widget_rect(SCRATCHPAD_HINT).unwrap();
         assert!(field.top() < over.y - 60.0 - 150.0, "the scratchpad scrolled: {field:?}");
-    }
-
-    #[test]
-    fn claude_is_sent_only_the_marked_text_whatever_it_is_asked() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(&format!("The zebra chapter.\n{TWO_SCENES}\nThe quokka chapter."));
-        h.app.doc.notes.push(model::Note { id: 50, start: 0, end: 7, text: "A platypus post-it.".into(), color: 0 });
-        let (a, b) = (19, 19 + TWO_SCENES.chars().count());
-        let ctx = h.ctx.clone();
-        let commands = [
-            claude::Command::Review,
-            claude::Command::Fix,
-            claude::Command::Grammar,
-            claude::Command::Summarize,
-            claude::Command::Ask("Why?".into()),
-            claude::Command::Bridge("They hide a boy.".into()),
-        ];
-        for command in commands {
-            h.app.ask_claude(&ctx, a, b, command.clone(), egui::Pos2::ZERO);
-            let (_, sent) = h.app.asked().unwrap();
-            assert!(sent.contains(TWO_SCENES), "{command:?}: {sent}");
-            for elsewhere in ["zebra", "quokka", "platypus"] {
-                assert!(!sent.contains(elsewhere), "{command:?} sent text from outside the marking: {sent}");
-            }
-        }
-
-        // Nor do replies and drafts add any.
-        h.app.fake_text("Idea one.");
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("Draft it");
-        let (_, sent) = h.app.asked().unwrap();
-        assert!(!sent.contains("zebra") && !sent.contains("quokka"), "{sent}");
-    }
-
-    #[test]
-    fn connecting_two_scenes_sends_the_marked_scenes_with_the_writers_note() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(TWO_SCENES);
-        h.app.pick_by(claude::Picking::Cursor);
-
-        // Both scenes and the gap between them, selected with the cursor.
-        let ctx = h.ctx.clone();
-        let end = TWO_SCENES.chars().count();
-        let layout = h.app.page_layout(&ctx, 0, 1.0);
-        let (from, to) = (layout.caret_rect(0, true).center(), layout.caret_rect(end, true).center());
-        h.drag_in_page(from.to_vec2(), to.to_vec2());
-        assert_eq!(h.app.selection(), (0, end));
-        h.click_widget("Connect the scenes…");
-        h.type_text("They hide a boy from far away in the attic.");
-        h.click_widget("Get ideas");
-
-        let (command, prompt) = h.app.asked().expect("Claude was asked");
-        assert_eq!(command, &claude::Command::Bridge("They hide a boy from far away in the attic.".into()));
-        assert!(prompt.contains(&format!("<passage>\n{TWO_SCENES}\n</passage>")), "{prompt}");
-        assert!(prompt.contains("<writers_note>\nThey hide a boy from far away in the attic.\n</writers_note>"), "{prompt}");
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES, "the note is not typed into the story");
-    }
-
-    /// Two scenes with a gap between them, marked, and Claude's ideas for connecting them showing.
-    fn ideas_for_a_gap(h: &mut Harness) {
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(TWO_SCENES);
-        let end = TWO_SCENES.chars().count();
-        h.app.fake_answer(0, end, claude::Command::Bridge(String::new()), "Idea one: the roofs.\nIdea two: the church.");
-        h.frames(2, vec![], Modifiers::NONE);
-    }
-
-    const TWO_SCENES: &str = "They found the hatch open.\n-----\nAfter church they sat on the wall.";
-
-    #[test]
-    fn replying_to_claude_sends_the_conversation_so_far() {
-        let mut h = Harness::new();
-        ideas_for_a_gap(&mut h);
-        h.click_widget("Reply to Claude…");
-        h.type_text("Take the church, but the grandfather knows nothing yet.");
-        h.key(Key::Enter, Modifiers::NONE);
-
-        let (_, sent) = h.app.asked().unwrap();
-        let (first, conversation) = sent.split_once("<conversation_so_far>").expect("the conversation is sent");
-        assert!(first.contains(&format!("<passage>\n{TWO_SCENES}\n</passage>")), "the first question goes again: {first}");
-        let answered = "<your_answer>\nIdea one: the roofs.\nIdea two: the church.\n</your_answer>";
-        assert!(conversation.contains(answered), "{conversation}");
-        let replied = "<writers_reply>\nTake the church, but the grandfather knows nothing yet.\n</writers_reply>";
-        assert!(conversation.contains(replied), "{conversation}");
-        assert!(conversation.ends_with(claude::FOLLOW_UP));
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES, "the reply is not typed into the story");
-
-        // The next answer goes on from there.
-        h.app.fake_text("Then the grandfather only sees them.");
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("Reply to Claude…");
-        h.type_text("Good.");
-        h.key(Key::Enter, Modifiers::NONE);
-        let (_, sent) = h.app.asked().unwrap();
-        assert_eq!(sent.matches("<your_answer>").count(), 2);
-        assert!(sent.contains("<your_answer>\nThen the grandfather only sees them.\n</your_answer>\n<writers_reply>\nGood."));
-    }
-
-    #[test]
-    fn a_draft_fills_the_gap_in_the_marked_scenes_in_one_undo_step() {
-        let mut h = Harness::new();
-        ideas_for_a_gap(&mut h);
-        h.click_widget("Draft it");
-        let (_, sent) = h.app.asked().unwrap();
-        assert!(sent.contains(claude::DRAFT), "{sent}");
-        let ends = "Begin your reply with \"They found the hatch open.\" and end it with \"they sat on the wall.\".";
-        assert!(sent.ends_with(ends), "the scenes' ends are named: {sent}");
-
-        // Only the new part would replace both scenes, so it cannot be applied.
-        h.app.fake_text("They ran across the square to the church.");
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("Apply");
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES);
-        h.click_widget("Ask for changes to the draft…");
-        h.type_text("Keep the scenes around it.");
-        h.key(Key::Enter, Modifiers::NONE);
-
-        // The marked scenes again, the gap filled.
-        let drafted = "They found the hatch open.\nThey ran across the square to the church.\nAfter church they sat on the wall.";
-        h.app.fake_text(drafted);
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("Apply");
-        assert_eq!(h.app.doc.visible_text(), drafted);
-        h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES);
-    }
-
-    #[test]
-    fn a_reply_to_a_draft_asks_for_it_revised() {
-        let mut h = Harness::new();
-        ideas_for_a_gap(&mut h);
-        h.click_widget("Draft it");
-        h.app.fake_text("They ran to the church.");
-        h.frames(2, vec![], Modifiers::NONE);
-        h.click_widget("Ask for changes to the draft…");
-        h.type_text("Shorter.");
-        h.key(Key::Enter, Modifiers::NONE);
-        let (_, sent) = h.app.asked().unwrap();
-        assert!(sent.contains("<writers_reply>\nShorter.\n</writers_reply>") && sent.contains(claude::DRAFT), "{sent}");
-    }
-
-    #[test]
-    fn pinning_an_answer_puts_it_on_a_post_it_over_the_passage_once() {
-        let mut h = Harness::new();
-        ideas_for_a_gap(&mut h);
-        h.click_widget("Pin as note");
-        let pinned: Vec<_> = h.app.doc.notes.iter().map(|n| (n.start, n.end, n.text.as_str())).collect();
-        assert_eq!(pinned, [(0, TWO_SCENES.chars().count(), "Idea one: the roofs.\nIdea two: the church.")]);
-        h.click_widget("Pin as note");
-        assert_eq!(h.app.doc.notes.len(), 1, "the same answer is pinned only once");
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES);
-    }
-
-    #[test]
-    fn story_notes_are_saved_and_sent_with_questions_about_the_story_but_not_corrections() {
-        let mut h = Harness::new();
-        h.frames(3, vec![], Modifiers::NONE);
-        h.type_text(TWO_SCENES);
-        h.click_widget("Claude");
-        h.click_widget("Story notes…");
-        h.click_widget("Who is who, what has happened so far, what the reader must not learn yet…");
-        h.type_text("Edwin and Mia hide a boy in the attic.");
-        assert_eq!(h.app.doc.story_notes, "Edwin and Mia hide a boy in the attic.");
-        assert_eq!(h.app.doc.visible_text(), TWO_SCENES, "the notes are not typed into the story");
-        assert!(h.app.unsaved());
-
-        let ctx = h.ctx.clone();
-        let notes = "<story_notes>\nEdwin and Mia hide a boy in the attic.\n</story_notes>";
-        for (command, sent) in [
-            (claude::Command::Bridge(String::new()), true),
-            (claude::Command::Review, true),
-            (claude::Command::Ask("Why?".into()), true),
-            (claude::Command::Grammar, false),
-            (claude::Command::Fix, false),
-        ] {
-            h.app.ask_claude(&ctx, 27, 32, command.clone(), egui::Pos2::ZERO);
-            assert_eq!(h.app.asked().unwrap().1.contains(notes), sent, "{command:?}");
-        }
-
-        let other = h.reopened("story-notes");
-        assert_eq!(other.app.doc.story_notes, "Edwin and Mia hide a boy in the attic.");
-    }
-
-    #[test]
-    fn circling_with_the_pen_takes_drags_away_from_the_cursor() {
-        let mut h = Harness::new();
-        pages_of_text(&mut h);
-        h.app.pick_by(claude::Picking::Circle);
-        h.press_at(h.in_page(egui::vec2(100.0, 40.0)), true);
-        h.frames(1, vec![egui::Event::PointerMoved(h.in_page(egui::vec2(300.0, 200.0)))], Modifiers::NONE);
-        h.press_at(h.in_page(egui::vec2(300.0, 200.0)), false);
-        assert!(!h.app.has_selection(), "a stroke that is no loop selects nothing");
     }
 
     #[test]
@@ -4747,10 +4372,10 @@ mod tests {
         }
         h.key(Key::Escape, Modifiers::NONE);
 
-        // A window wider than a phone, as Story notes were: inside the screen, a gutter either side.
-        h.app.story_notes_open = true;
+        // A window wider than a phone, as Cast is: inside the screen, a gutter either side.
+        h.app.cast_panel.open = true;
         h.frames(5, vec![], Modifiers::NONE);
-        let r = h.ctx.memory(|m| m.area_rect(egui::Id::new("story_notes"))).expect("the window is up");
+        let r = h.ctx.memory(|m| m.area_rect(egui::Id::new("cast"))).expect("the window is up");
         assert!(r.left() >= 4.0 && r.right() <= h.width - 4.0, "the window at {r:?}");
     }
 
@@ -8958,9 +8583,9 @@ mod tests {
         assert!(h.labels().contains("A lighthouse"), "as it was written");
     }
 
-    /// A text painted last frame that names Claude, besides the menu of Claude's own features.
+    /// A text painted last frame that names Claude.
     fn names_claude(h: &Harness) -> Option<String> {
-        painted_texts(h).into_iter().find(|t| t.contains("Claude") && t != "Claude")
+        painted_texts(h).into_iter().find(|t| t.contains("Claude"))
     }
 
     #[test]
@@ -10833,18 +10458,36 @@ mod tests {
     }
 
     #[test]
-    fn where_claude_cannot_be_asked_its_menus_and_the_pen_are_off() {
+    fn there_is_no_claude_menu_and_without_a_server_or_cli_the_scene_menu_is_off() {
         let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        assert!(h.widget_rect("Claude").is_none(), "no Claude menu on desktop");
         h.app.claude = false;
         h.frames(3, vec![], Modifiers::NONE);
+        assert!(h.widget_rect("Claude").is_none(), "no Claude menu in the browser either");
         h.type_text("Nobody to ask.");
-        h.click_widget("Claude");
         h.click_widget("Scene");
         let shown = h.labels();
-        assert!(!shown.contains("Circle text with the pen") && !shown.contains("Describe the scene"), "no menu opens");
-        h.key(Key::P, Modifiers::COMMAND | Modifiers::SHIFT);
-        assert!(!h.app.pen, "and Ctrl+Shift+P takes up no pen");
+        assert!(!shown.contains("Describe the scene"), "no Scene menu opens without a server");
         assert_eq!(h.text(), "Nobody to ask.");
+    }
+
+    #[test]
+    fn older_files_with_story_notes_still_open_and_drop_them_on_save() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("Once upon a time.");
+        let dir = test_dir("old-story-notes");
+        let path = dir.join("story.caprice");
+        let mut json = serde_json::to_value(fileio::DocFile::from_doc(&h.app.doc)).unwrap();
+        json["story_notes"] = serde_json::Value::String("Edwin and Mia hide a boy.".into());
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let ctx = h.ctx.clone();
+        h.app.open_path(&ctx, path.clone());
+        assert_eq!(h.app.doc.visible_text(), "Once upon a time.");
+        h.app.save(&ctx, false);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("story_notes"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     impl Harness {
