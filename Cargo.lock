@@ -614,7 +614,7 @@ dependencies = [
  "ttf-parser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasmparser 0.263.0",
+ "wasmparser 0.264.0",
  "wat",
  "web-sys",
  "wit-component 0.263.0",
