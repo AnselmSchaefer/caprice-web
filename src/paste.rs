@@ -21,6 +21,7 @@ pub struct Look {
     pub italic: bool,
     pub underline: bool,
     pub color: Option<[u8; 3]>,
+    pub highlight: Option<[u8; 3]>,
 }
 
 /// What a paragraph is.
@@ -90,8 +91,8 @@ impl Para {
     pub fn letters(&self, typing: &Style, look: Look) -> Style {
         let bold_kind = matches!(self.block, Block::Chapter | Block::Heading | Block::Subheading | Block::Heading3);
         let bold = look.bold && !bold_kind;
-        let (italic, underline, color) = (look.italic, look.underline, look.color);
-        Style { bold, italic, underline, color, image: 0, para: ParaAttrs::default(), ..typing.clone() }
+        let (italic, underline, color, highlight) = (look.italic, look.underline, look.color, look.highlight);
+        Style { bold, italic, underline, color, highlight, image: 0, para: ParaAttrs::default(), ..typing.clone() }
     }
 }
 
@@ -192,7 +193,7 @@ pub fn from_markdown(md: &str) -> Vec<Para> {
     let mut task: Option<Block> = None;
     let (mut code, mut picture) = (false, 0u32);
     for event in Parser::new_ext(md, options) {
-        let look = Look { bold: bold > 0, italic: italic > 0, underline: underline > 0, color: None };
+        let look = Look { bold: bold > 0, italic: italic > 0, underline: underline > 0, ..Look::default() };
         let block = heading.or(task).or_else(|| lists.last().copied()).unwrap_or_default();
         let indent = lists.len().saturating_sub(1).min(usize::from(MAX_LIST_INDENT)) as u8;
         match event {
@@ -497,6 +498,7 @@ impl HtmlReader {
             "b" | "strong" | "th" => look.bold = true,
             "i" | "em" | "cite" | "dfn" | "var" => look.italic = true,
             "u" | "ins" => look.underline = true,
+            "mark" => look.highlight = Some(crate::model::MARKER),
             "h1" => block = Some(Block::Chapter),
             "h2" => block = Some(Block::Heading),
             "h3" => block = Some(Block::Subheading),
@@ -536,6 +538,13 @@ impl HtmlReader {
                             "color" => {
                                 if let Some(c) = parse_color(&v) {
                                     look.color = c;
+                                }
+                            }
+                            // Behind a word, a marker's colour; behind a paragraph or a page,
+                            // the page's own colour or a code editor's, which is not kept.
+                            "background-color" | "background" if !block_level => {
+                                if let Some(c) = parse_highlight(&v) {
+                                    look.highlight = c;
                                 }
                             }
                             "text-align" => align = parse_align(&v).or(align),
@@ -646,6 +655,32 @@ fn parse_align(v: &str) -> Option<Align> {
 /// A CSS or HTML colour: `Some(None)` for the story's ink (near black, or too pale to read on the
 /// page), `None` for a value not understood, which changes nothing.
 fn parse_color(v: &str) -> Option<Option<[u8; 3]>> {
+    let rgb = parse_rgb(v)?;
+    let [r, g, b] = rgb.map(f32::from);
+    let near_black = r.max(g).max(b) <= 68.0 && r.max(g).max(b) - r.min(g).min(b) <= 16.0;
+    let pale = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 > 0.75;
+    Some(if near_black || pale { None } else { Some(rgb) })
+}
+
+/// A highlight from a CSS colour: `Some(None)` for none (transparent, white, or too dark for the
+/// ink to be read on it, as a code editor's background), `None` if it is not a colour.
+fn parse_highlight(v: &str) -> Option<Option<[u8; 3]>> {
+    let v = v.trim().to_ascii_lowercase();
+    // Google Docs puts a transparent background on every word.
+    let args = v.strip_prefix("rgba(").or_else(|| v.strip_prefix("rgb(")).unwrap_or_default();
+    let parts: Vec<&str> = args.trim_end_matches(')').split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
+    let see_through = parts.len() == 4 && parts[3].trim_end_matches('%').parse::<f32>().is_ok_and(|a| a < 0.1);
+    if v == "transparent" || v == "none" || see_through {
+        return Some(None);
+    }
+    let rgb = parse_rgb(&v)?;
+    let [r, g, b] = rgb.map(f32::from);
+    let light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+    Some((0.55..0.97).contains(&light).then_some(rgb))
+}
+
+/// A CSS colour, as red, green and blue.
+fn parse_rgb(v: &str) -> Option<[u8; 3]> {
     let v = v.trim().to_ascii_lowercase();
     let rgb = if let Some(hex) = v.strip_prefix('#') {
         let digit = |i: usize, n: usize| u8::from_str_radix(hex.get(i..i + n)?, 16).ok();
@@ -680,13 +715,14 @@ fn parse_color(v: &str) -> Option<Option<[u8; 3]>> {
             "orange" => [255, 165, 0],
             "gray" | "grey" => [128, 128, 128],
             "brown" => [165, 42, 42],
+            "yellow" => [255, 255, 0],
+            "lime" => [0, 255, 0],
+            "aqua" | "cyan" => [0, 255, 255],
+            "fuchsia" | "magenta" => [255, 0, 255],
             _ => return None,
         }
     };
-    let [r, g, b] = rgb.map(f32::from);
-    let near_black = r.max(g).max(b) <= 68.0 && r.max(g).max(b) - r.min(g).min(b) <= 16.0;
-    let pale = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 > 0.75;
-    Some(if near_black || pale { None } else { Some(rgb) })
+    Some(rgb)
 }
 
 /// Text with HTML's character references (`&amp;`, `&#233;`, `&#x2014;`) written out.
@@ -870,6 +906,21 @@ mod tests {
         assert_eq!(styled(&paras, |l| l.italic), "dark");
         assert_eq!(styled(&paras, |l| l.underline), "and");
         assert_eq!(styled(&paras, |l| l.color.is_some()), "red", "black and colours too pale for the page are the ink");
+    }
+
+    #[test]
+    fn html_highlights_behind_words_are_kept_and_backgrounds_of_pages_and_editors_are_not() {
+        let html = r#"<div style="background-color:#1e1e1e"><p style="background:#ffff00">A <mark>marked</mark> word,
+            <span style="background-color:rgb(204, 255, 204)">green</span>, <span style="background-color:transparent">none</span>,
+            <span style="background-color:rgba(0, 0, 0, 0)">clear</span>, <span style="background-color:#ffffff">white</span>,
+            <span style="background:#303030">dark</span>.</p></div>"#;
+        let paras = from_html(html);
+        assert_eq!(styled(&paras, |l| l.highlight.is_some()), "marked|green");
+        let of = |w: &str| paras[0].runs.iter().find(|(t, _)| t == w).and_then(|(_, l)| l.highlight);
+        assert_eq!((of("marked"), of("green")), (Some(crate::model::MARKER), Some([204, 255, 204])));
+        let typing = Style::new("Default");
+        let st = paras[0].letters(&typing, paras[0].runs.iter().find(|(t, _)| t == "green").unwrap().1);
+        assert_eq!(st.highlight, Some([204, 255, 204]), "put on the letters pasted");
     }
 
     #[test]

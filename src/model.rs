@@ -235,6 +235,9 @@ impl ParaAttrs {
     }
 }
 
+/// The marker's yellow: the first highlight offered, and that of HTML's `<mark>`.
+pub const MARKER: [u8; 3] = [255, 236, 110];
+
 /// Per-character formatting. `para` only means something on terminator characters. Files keep
 /// it in runs (`fileio::Run`); a story live on several devices sends it as it is (R34).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -246,6 +249,10 @@ pub struct Style {
     pub underline: bool,
     /// The text's colour (red, green, blue); none is the usual ink.
     pub color: Option<[u8; 3]>,
+    /// The colour behind the letters, as a marker's (red, green, blue); none is the paper.
+    /// A device of an older Caprice following the story live (R34) sends none.
+    #[serde(default)]
+    pub highlight: Option<[u8; 3]>,
     pub para: ParaAttrs,
     /// Nonzero on the placeholder character of an inline picture: the id in `Doc::images`.
     pub image: u32,
@@ -254,12 +261,12 @@ pub struct Style {
 impl Style {
     pub fn new(font: &str) -> Self {
         let para = ParaAttrs::default();
-        Self { font: font.into(), size: FONT_SIZE, bold: false, italic: false, underline: false, color: None, para, image: 0 }
+        Self { font: font.into(), size: FONT_SIZE, bold: false, italic: false, underline: false, color: None, highlight: None, para, image: 0 }
     }
 
     /// Same look of the glyph itself, ignoring paragraph formatting.
     pub fn same_char(&self, o: &Style) -> bool {
-        let look = (self.bold, self.italic, self.underline, self.color) == (o.bold, o.italic, o.underline, o.color);
+        let look = (self.bold, self.italic, self.underline, self.color, self.highlight) == (o.bold, o.italic, o.underline, o.color, o.highlight);
         self.font == o.font && self.size == o.size && look && self.image == o.image
     }
 

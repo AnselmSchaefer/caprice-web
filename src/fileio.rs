@@ -28,6 +28,9 @@ struct Run {
     underline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<[u8; 3]>,
+    /// The colour behind the letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    highlight: Option<[u8; 3]>,
     /// Paragraph format; only present on runs holding paragraph marks.
     #[serde(default, skip_serializing_if = "is_default_para")]
     para: ParaAttrs,
@@ -216,6 +219,7 @@ fn to_runs(text: &str, styles: &[Style]) -> Vec<Run> {
             italic: s.italic,
             underline: s.underline,
             color: s.color,
+            highlight: s.highlight,
             para: s.para,
             image: s.image,
         })
@@ -224,7 +228,7 @@ fn to_runs(text: &str, styles: &[Style]) -> Vec<Run> {
 
 fn run_style(r: &Run) -> Style {
     let (font, size, para, image) = (r.font.as_str().into(), r.size, r.para, r.image);
-    Style { font, size, bold: r.bold, italic: r.italic, underline: r.underline, color: r.color, para, image }
+    Style { font, size, bold: r.bold, italic: r.italic, underline: r.underline, color: r.color, highlight: r.highlight, para, image }
 }
 
 fn from_runs(runs: Vec<Run>, text: &mut String, styles: &mut Vec<Style>) {

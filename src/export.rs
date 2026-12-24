@@ -98,6 +98,11 @@ fn run_props_with(st: &Style, strike: bool) -> String {
     if st.underline {
         s.push_str("<w:u w:val=\"single\"/>");
     }
+    // Word's own highlight (`w:highlight`) has only sixteen loud colours; shading behind the
+    // letters keeps the one chosen, and LibreOffice reads it as the letters' highlight too.
+    if let Some(c) = st.highlight {
+        let _ = write!(s, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(c));
+    }
     s
 }
 
@@ -1295,6 +1300,7 @@ pub(crate) mod sample {
         let bold = Style { bold: true, size: 20.0, ..plain.clone() };
         let under = Style { underline: true, ..plain.clone() };
         let italic_red = Style { italic: true, color: Some([205, 40, 40]), ..plain.clone() };
+        let marked = Style { highlight: Some(crate::model::MARKER), ..plain.clone() };
         let centered = ParaAttrs { align: Align::Center, ..Default::default() };
         let bullet = ParaAttrs { list: ListKind::Bullet, ..Default::default() };
         let numbered = ParaAttrs { list: ListKind::Numbered, ..Default::default() };
@@ -1315,7 +1321,9 @@ from the President of a far distant country.";
             ("underlined words", &under, ParaAttrs::default()),
             (", ", &plain, ParaAttrs::default()),
             ("red italic words", &italic_red, ParaAttrs::default()),
-            (" and more plain text.", &plain, ParaAttrs::default()),
+            (" and ", &plain, ParaAttrs::default()),
+            ("more", &marked, ParaAttrs::default()),
+            (" plain text.", &plain, ParaAttrs::default()),
             ("\n", &plain, ParaAttrs::default()),
             ("first bullet", &plain, ParaAttrs::default()),
             ("\n", &plain, bullet),
