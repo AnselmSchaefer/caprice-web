@@ -2,7 +2,8 @@
 //!
 //! The PDF is drawn from the same page layouts as the screen (`PageLayout::ink` at page size, R4),
 //! so it breaks and wraps where the pages shown do, in the same fonts, which it carries inside.
-//! Only the pages are printed: not the scene behind them, the post-its or any highlight.
+//! Only the pages are printed: not the scene behind them, the post-its or the highlights of notes
+//! and search results. The letters' own highlight (`Style::highlight`) is the text's, and printed.
 //!
 //! A printer gets the PDF through CUPS (`lp`), which macOS and Linux both have. Setting a printer
 //! up is the system's business: the window only lists those there are and offers the way to the
@@ -657,7 +658,27 @@ fn draw_shape(surface: &mut Surface, points: &[Pos2], closed: bool, fill: Option
     surface.set_stroke(None);
 }
 
+/// The highlights behind the letters of `galley` drawn with its top-left at `at`: the rectangles
+/// egui draws on screen (cut to the letters' height, `tight_highlights`), at the start of each
+/// row's mesh, before its glyphs.
+fn highlights(galley: &Galley, at: Pos2) -> Vec<(Rect, Color32)> {
+    let mut out = Vec::new();
+    for placed in &galley.rows {
+        let row = &placed.row;
+        let behind = &row.visuals.mesh.vertices[..row.visuals.glyph_vertex_range.start];
+        for quad in behind.as_chunks::<4>().0 {
+            let r = Rect::from_points(&quad.map(|v| v.pos)).translate(at.to_vec2() + placed.pos.to_vec2());
+            out.push((r, quad[0].color));
+        }
+    }
+    out
+}
+
 fn draw_galley(surface: &mut Surface, faces: &mut Faces, galley: &Galley, at: Pos2) {
+    // Highlights first, under the letters.
+    for (r, color) in highlights(galley, at) {
+        draw_shape(surface, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], true, Some(color), None);
+    }
     for run in runs(faces, galley, at) {
         let format = &galley.job.sections[run.section].format;
         let Some(tweak) = faces.defs.font_data.get(run.face).map(|d| d.tweak.clone()) else { continue };
@@ -728,6 +749,16 @@ impl App {
         ink.extend(self.furniture(ctx, i, 1.0, &|| self.doc.chapters(false)));
         let texts = ink.iter().filter_map(|k| if let Ink::Text(g, at) = k { Some((g, *at)) } else { None });
         texts.flat_map(|(g, at)| runs(&mut faces, g, at)).map(|r| r.text).collect()
+    }
+
+    /// The colours of the highlights print puts on page `i`, behind the letters.
+    pub fn printed_highlights(&self, ctx: &egui::Context, i: usize) -> Vec<Color32> {
+        let layout = self.doc.layout_page(ctx, i, 1.0, &[]);
+        let mut ink = self.underlay(ctx, i, 1.0);
+        ink.extend(layout.ink(self.doc.setup.margin_origin().to_pos2()));
+        ink.extend(self.furniture(ctx, i, 1.0, &|| self.doc.chapters(false)));
+        let texts = ink.iter().filter_map(|k| if let Ink::Text(g, at) = k { Some((g, *at)) } else { None });
+        texts.flat_map(|(g, at)| highlights(g, at)).map(|(_, c)| c).collect()
     }
 }
 

@@ -23,13 +23,16 @@ pub fn list_indent(attrs: ParaAttrs) -> f32 {
     if attrs.list == ListKind::None { 0.0 } else { LIST_INDENT + LIST_STEP * f32::from(attrs.indent.min(MAX_LIST_INDENT)) }
 }
 
-/// A background highlight over a range of chars (notes, search results).
+/// A background highlight over a range of chars (notes, search results). It lies over the
+/// letters' own highlight (`Style::highlight`).
 #[derive(Clone, Debug)]
 pub struct Mark {
     pub range: Range<usize>,
     pub color: Color32,
 }
 
+/// How letters of style `st` are drawn at `scale`. `background` is a note's or search result's
+/// mark over them, if any (transparent if none); without one they have their own highlight.
 pub fn run_format(ctx: &egui::Context, st: &Style, scale: f32, background: Color32, attrs: ParaAttrs) -> TextFormat {
     let size = st.size * attrs.kind.scale();
     let (family, slant) = family_for(&st.font, st.bold || attrs.kind.is_bold(), st.italic);
@@ -42,6 +45,10 @@ pub fn run_format(ctx: &egui::Context, st: &Style, scale: f32, background: Color
         (None, true, _) => Color32::from_rgb(130, 130, 134),
         (None, false, Some([r, g, b])) => Color32::from_rgb(r, g, b),
         (None, false, None) => INK,
+    };
+    let background = match st.highlight {
+        Some([r, g, b]) if background == Color32::TRANSPARENT => Color32::from_rgb(r, g, b),
+        _ => background,
     };
     TextFormat {
         background,

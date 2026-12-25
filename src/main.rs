@@ -825,9 +825,13 @@ impl App {
 
         self.pan_with_ctrl(ui, area);
         self.update_title_and_toast(ui, area);
-        self.format_bar(ui, area);
-        self.page_bar(ui, area);
-        self.search_bar(ui, area);
+        // The docks' widgets take their ids from ids of their own, not from how many widgets the
+        // page drew before them: a text box's field coming or going changed every id in the
+        // toolbar, and a menu opened as it went (the text colour's) closed again at once.
+        let dock = |name: &str| egui::UiBuilder::new().id(egui::Id::new(name)).max_rect(area);
+        ui.scope_builder(dock("format_bar"), |ui| self.format_bar(ui, area));
+        ui.scope_builder(dock("page_bar"), |ui| self.page_bar(ui, area));
+        ui.scope_builder(dock("search_bar"), |ui| self.search_bar(ui, area));
         self.picture_menu(&ctx);
         self.scratchpad(&ctx);
         self.print_window(&ctx);
@@ -1069,6 +1073,85 @@ mod tests {
         h.click_widget("Black");
         h.frames(2, vec![], Modifiers::NONE);
         assert_eq!(painted_look(&h, "Plain words and red italic words."), Some((false, theme::INK)));
+    }
+
+    /// The colour painted behind `words`, if they are a run of their own somewhere on screen.
+    fn painted_highlight(h: &Harness, words: &str) -> Option<egui::Color32> {
+        h.painted.iter().find_map(|cs| {
+            let egui::Shape::Text(t) = &cs.shape else { return None };
+            let job = &t.galley.job;
+            let s = job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == words)?;
+            Some(s.format.background)
+        })
+    }
+
+    #[test]
+    fn highlighted_words_are_drawn_on_their_colour_printed_saved_and_exported() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("Plain words and marked words.");
+        let ctx = h.ctx.clone();
+        h.app.set_caret(&ctx, 16, false);
+        h.app.set_caret(&ctx, 28, true);
+        h.click_widget("Text colour");
+        h.click_widget("Green highlight");
+        h.frames(2, vec![], Modifiers::NONE);
+        let green = egui::Color32::from_rgb(186, 236, 160);
+        assert_eq!(painted_highlight(&h, "marked words"), Some(green));
+        assert_eq!(painted_highlight(&h, "Plain words and "), Some(egui::Color32::TRANSPARENT), "the rest as it was");
+        assert_eq!(painted_look(&h, "marked words"), Some((false, theme::INK)), "the letters keep their ink");
+        assert_eq!(h.app.printed_highlights(&ctx, 0), vec![green]);
+
+        // Kept in the file, and in Word as shading behind the run.
+        let other = h.reopened("highlight");
+        assert_eq!((other.app.doc.flow.styles[20].highlight, other.app.doc.flow.styles[10].highlight), (Some([186, 236, 160]), None));
+        let docx = crate::export::to_docx(&h.app.doc).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        let run = xml.split("<w:r>").find(|r| r.contains(">marked words<")).expect("a run of its own");
+        assert!(run.contains("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"BAECA0\"/>"), "{run}");
+
+        // Taken off again.
+        h.click_widget("Text colour");
+        h.click_widget("No highlight");
+        h.frames(2, vec![], Modifiers::NONE);
+        assert_eq!(painted_highlight(&h, "Plain words and marked words."), Some(egui::Color32::TRANSPARENT));
+        assert!(h.app.printed_highlights(&ctx, 0).is_empty());
+    }
+
+    #[test]
+    fn a_text_box_being_written_in_takes_a_colour_and_a_highlight_from_the_toolbar() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.type_text("The story.");
+        h.new_text_box("Simple", "Set apart");
+        assert!(h.app.boxes.editing);
+        // The box's field gives up the keys as the menu opens; the menu stays open all the same.
+        h.click_widget("Text colour");
+        h.click_widget("Red");
+        h.click_widget("Text colour");
+        h.click_widget("Yellow highlight");
+        h.frames(2, vec![], Modifiers::NONE);
+        let st = &h.app.doc.boxes[0].style;
+        assert_eq!((st.color, st.highlight), (Some([205, 40, 40]), Some(model::MARKER)));
+        assert_eq!((h.app.typing.color, h.app.typing.highlight), (None, None), "the story's typing is as it was");
+        let yellow = egui::Color32::from_rgb(255, 236, 110);
+        assert_eq!(painted_highlight(&h, "Set apart"), Some(yellow), "behind the letters only");
+        assert_eq!(painted_look(&h, "Set apart"), Some((false, egui::Color32::from_rgb(205, 40, 40))));
+        assert_eq!(painted_highlight(&h, "The story."), Some(egui::Color32::TRANSPARENT));
+        let ctx = h.ctx.clone();
+        assert_eq!(h.app.printed_highlights(&ctx, 0), vec![yellow], "printed with the box");
+
+        // Kept in the file and in Word.
+        let other = h.reopened("box-highlight");
+        assert_eq!(other.app.doc.boxes[0].style, h.app.doc.boxes[0].style);
+        let docx = crate::export::to_docx(&h.app.doc).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        let run = xml.split("<w:r>").find(|r| r.contains(">Set apart<")).expect("the box's run");
+        assert!(run.contains("<w:color w:val=\"CD2828\"/>") && run.contains("w:fill=\"FFEC6E\""), "{run}");
     }
 
     #[test]

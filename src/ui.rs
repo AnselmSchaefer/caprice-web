@@ -335,48 +335,104 @@ fn ink_of(color: Option<[u8; 3]>) -> Color32 {
     color.map_or(crate::theme::INK, |[r, g, b]| Color32::from_rgb(r, g, b))
 }
 
-/// The text colour button: an "A" over a bar in the colour of the text at the caret (light for
-/// the usual ink, which would not show on the dock). Its popup sets a colour: `Some(None)` is the
-/// usual ink again. Any other colour is picked in the popup itself: a picker opening its own popup
-/// closed this one on the first click, as a click outside it.
-fn color_dropdown(ui: &mut egui::Ui, color: Option<[u8; 3]>) -> Option<Option<[u8; 3]>> {
+/// Highlights offered in the colour menu, named for their tooltips: light, as a marker's, so the
+/// ink reads on them. The first takes the highlight away.
+const HIGHLIGHTS: [(&str, Option<[u8; 3]>); 8] = [
+    ("No highlight", None),
+    ("Yellow highlight", Some(crate::model::MARKER)),
+    ("Green highlight", Some([186, 236, 160])),
+    ("Turquoise highlight", Some([170, 230, 230])),
+    ("Blue highlight", Some([182, 214, 248])),
+    ("Pink highlight", Some([250, 194, 218])),
+    ("Orange highlight", Some([255, 206, 152])),
+    ("Lilac highlight", Some([218, 200, 244])),
+];
+
+/// A colour picked in a menu, if one was: `Some(None)` is none (the usual ink, no highlight).
+type Picked = Option<Option<[u8; 3]>>;
+
+fn highlight_of(color: Option<[u8; 3]>) -> Color32 {
+    color.map_or(crate::theme::PAPER, |[r, g, b]| Color32::from_rgb(r, g, b))
+}
+
+/// The colour button: an "A" over a bar in the colour of the text at the caret (light for the usual
+/// ink, which would not show on the dock), on its highlight if it has one. Its popup sets the
+/// letters' colour (`Some(None)` is the usual ink again) and the highlight behind them (`Some(None)`
+/// takes it away), as `(colour, highlight)`. Both are in one button: a second widened the toolbar,
+/// which moved the Page menu too far right for the themes' menu (`THEME_BUTTON_CHARS`).
+fn color_dropdown(ui: &mut egui::Ui, color: Option<[u8; 3]>, highlight: Option<[u8; 3]>) -> (Picked, Picked) {
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 30.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Text colour"));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    ui.painter().rect_filled(rect, 8.0, if resp.hovered() || open { pal().btn_hover } else { pal().btn });
-    let font = egui::FontId::proportional(15.0);
-    ui.painter().text(rect.center() - vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, "A", font, pal().text);
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, if resp.hovered() || open { pal().btn_hover } else { pal().btn });
+    let letter = rect.center() - vec2(0.0, 3.0);
+    // On a highlight the letter is the page's ink, which reads on it; else the dock's.
+    let ink = if highlight.is_some() {
+        p.rect_filled(Rect::from_center_size(letter, vec2(16.0, 16.0)), 2.0, highlight_of(highlight));
+        crate::theme::INK
+    } else {
+        pal().text
+    };
+    p.text(letter, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(15.0), ink);
     let bar = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 7.0), vec2(16.0, 3.5));
-    ui.painter().rect_filled(bar, 1.0, color.map_or(pal().text, |_| ink_of(color)));
-    let mut pick = None;
+    p.rect_filled(bar, 1.0, color.map_or(pal().text, |_| ink_of(color)));
+    let (mut pick, mut mark) = (None, None);
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(6.0 * 26.0);
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (name, c) in TEXT_COLORS {
-                let (r, swatch) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                swatch.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-                ui.painter().rect_filled(r, 4.0, ink_of(c));
-                if color == c || swatch.hovered() {
-                    ui.painter().rect_stroke(r.expand(1.5), 5.0, Stroke::new(1.5, pal().text), egui::StrokeKind::Outside);
-                }
-                if swatch.on_hover_text(name).clicked() {
-                    pick = Some(c);
-                    ui.close();
-                }
-            }
-        });
-        egui::CollapsingHeader::new("Other colour").show(ui, |ui| {
-            let mut other = ink_of(color);
-            if egui::color_picker::color_picker_color32(ui, &mut other, egui::color_picker::Alpha::Opaque) {
-                pick = Some(Some([other.r(), other.g(), other.b()]));
-            }
-        });
+        let heading = |ui: &mut egui::Ui, t: &str| ui.label(egui::RichText::new(t).size(12.0).color(pal().text_dim));
+        heading(ui, "Text colour");
+        pick = swatches(ui, &TEXT_COLORS, color, ink_of);
+        pick = other_colour(ui, "Other colour", ink_of(color)).map(Some).or(pick);
+        ui.separator();
+        heading(ui, "Highlight");
+        mark = swatches(ui, &HIGHLIGHTS, highlight, highlight_of);
+        mark = other_colour(ui, "Other highlight", highlight_of(highlight.or(Some(crate::model::MARKER)))).map(Some).or(mark);
     });
     if !open {
-        resp.on_hover_text("Text colour");
+        resp.on_hover_text("Text colour and highlight");
     }
+    (pick, mark)
+}
+
+/// A row of `colours` to pick from, each drawn in `fill`, the one in use (`current`) outlined. A
+/// highlight's none is blank paper, struck through. It gives the one clicked, and closes the menu.
+fn swatches(ui: &mut egui::Ui, colours: &[(&str, Option<[u8; 3]>)], current: Option<[u8; 3]>, fill: fn(Option<[u8; 3]>) -> Color32) -> Picked {
+    let mut pick = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(6.0 * 26.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for &(name, c) in colours {
+            let (r, swatch) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            swatch.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+            ui.painter().rect_filled(r, 4.0, fill(c));
+            if c.is_none() && fill(None) == crate::theme::PAPER {
+                ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_gray(170)), egui::StrokeKind::Inside);
+                let strike = [r.left_bottom() + vec2(4.0, -4.0), r.right_top() + vec2(-4.0, 4.0)];
+                ui.painter().line_segment(strike, Stroke::new(1.5, Color32::from_rgb(205, 40, 40)));
+            }
+            if current == c || swatch.hovered() {
+                ui.painter().rect_stroke(r.expand(1.5), 5.0, Stroke::new(1.5, pal().text), egui::StrokeKind::Outside);
+            }
+            if swatch.on_hover_text(name).clicked() {
+                pick = Some(c);
+                ui.close();
+            }
+        }
+    });
     pick
+}
+
+/// Any other colour, from `shown`, picked in the popup itself: a picker opening its own popup
+/// closed this one on the first click, as a click outside it.
+fn other_colour(ui: &mut egui::Ui, title: &str, shown: Color32) -> Option<[u8; 3]> {
+    let mut picked = None;
+    egui::CollapsingHeader::new(title).show(ui, |ui| {
+        let mut other = shown;
+        if egui::color_picker::color_picker_color32(ui, &mut other, egui::color_picker::Alpha::Opaque) {
+            picked = Some([other.r(), other.g(), other.b()]);
+        }
+    });
+    picked
 }
 
 /// The writer's own themes as the gallery shows them: what is on the shelf, the little pictures of
@@ -784,6 +840,7 @@ struct Tools {
     italic: bool,
     underline: bool,
     color: Option<Option<[u8; 3]>>,
+    highlight: Option<Option<[u8; 3]>>,
     brush: bool,
     para: Option<ParaChange>,
     custom_spacing: bool,
@@ -1251,7 +1308,8 @@ impl App {
     fn letter_tools(&mut self, ui: &mut egui::Ui, out: &mut Tools) {
         let t = &self.tool_style();
         Self::letter_toggles(ui, t, out);
-        out.color = color_dropdown(ui, t.color).or(out.color);
+        let (color, highlight) = color_dropdown(ui, t.color, t.highlight);
+        (out.color, out.highlight) = (color.or(out.color), highlight.or(out.highlight));
         let tip = "Copy formatting: take up the look here, then select where it goes (Esc: put it down)";
         let brush = icon_button(ui, Icon::Brush, self.brush.is_some(), tip);
         brush.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Copy formatting"));
@@ -1567,6 +1625,9 @@ impl App {
         if let Some(color) = out.color {
             self.apply_style(ctx, |s| s.color = color);
         }
+        if let Some(highlight) = out.highlight {
+            self.apply_style(ctx, |s| s.highlight = highlight);
+        }
         if out.brush {
             self.toggle_brush();
         }
@@ -1651,6 +1712,7 @@ impl App {
         let toggles = [std::mem::take(&mut out.bold), std::mem::take(&mut out.italic), std::mem::take(&mut out.underline)];
         let size = out.size.take();
         let color = out.color.take();
+        let highlight = out.highlight.take();
         let align = match out.para {
             Some(ParaChange::Align(a)) => {
                 out.para = None;
@@ -1658,13 +1720,14 @@ impl App {
             }
             _ => None,
         };
-        if size.is_none() && color.is_none() && align.is_none() && !toggles.contains(&true) {
+        if size.is_none() && color.is_none() && highlight.is_none() && align.is_none() && !toggles.contains(&true) {
             return;
         }
         self.edit_selected_box(|b: &mut TextBox| {
             let st = &mut b.style;
             st.size = size.unwrap_or(st.size);
             st.color = color.unwrap_or(st.color);
+            st.highlight = highlight.unwrap_or(st.highlight);
             st.para.align = align.unwrap_or(st.para.align);
             st.bold ^= toggles[0];
             st.italic ^= toggles[1];

@@ -44,7 +44,7 @@ cast (names, looks, sheets)  ──named_in(what is painted, or just before)─�
 ```
 
 - **`Flow`** (`model.rs`) is one `String` plus one `Style` per char (font, size, bold, italic,
-  underline, colour, image id, paragraph attributes). Paragraph formatting sits on the paragraph's **terminator** char.
+  underline, colour, highlight, image id, paragraph attributes). Paragraph formatting sits on the paragraph's **terminator** char.
 - **Pages are not stored.** `Doc::spans` is a cache: per page, a char/byte range of the flow, whether
   a hard break ends it, and, for a contents page, which part of the contents it shows.
 - **Notes** are char ranges kept beside the text, not in it; **scenes** and **text boxes** are chars likewise.
@@ -64,7 +64,7 @@ cast (names, looks, sheets)  ──named_in(what is painted, or just before)─�
 | `dropcap.rs` | Which paragraphs get a drop cap, and the three-piece layout (cap, lines beside it, rest) |
 | `contents.rs` | `Doc::chapters`, splitting the contents over pages, laying out one page of them, migrating the old contents char |
 | `editor.rs` | Caret, selection, typing, deleting, clipboard, keys, mouse, formatting commands, `set_setup`, `turn_to`, the editable page surface |
-| `paste.rs` | Text pasted from elsewhere with its formatting (R37): the HTML that comes on the clipboard with the plain text, and Markdown (Paste as Markdown), read into paragraphs (body, chapter title, list item; alignment) and runs of bold, italic, underline, colour |
+| `paste.rs` | Text pasted from elsewhere with its formatting (R37): the HTML that comes on the clipboard with the plain text, and Markdown (Paste as Markdown), read into paragraphs (body, chapter title, list item; alignment) and runs of bold, italic, underline, colour, highlight |
 | `main.rs` | `App` state, `main()`, the frame loop, page position animation, `go_to_page`, the app-level tests and their `Harness` |
 | `view.rs` | Camera: fit (to the width on a phone), zoom, panning, two-finger swipe through pages, following the caret (R32); one finger is the editor's `Finger` |
 | `render.rs` | Paperstack look: paper, piles, static pages, sliding pages |
@@ -384,11 +384,13 @@ a `TOC` field (Caprice's page numbers are only its cached result, and Word updat
   field's paragraphs. Known difference: Word changes the numbering of a continuous section from
   the next page that begins in it, Caprice from the page its char is on.
 - Character formatting maps to run properties (`run_props`): bold, italic (`<w:i/>`), underline,
-  and colour (`<w:color>`; none is Word's automatic colour, as it is Caprice's usual ink).
+  colour (`<w:color>`; none is Word's automatic colour, as it is Caprice's usual ink), and the
+  highlight as shading behind the run (`<w:shd w:fill>`, the colour as chosen; §7).
 - The sample checks (`sample_docx`, `sample_pdf`) lay the sample out in a context that has its
   font loaded; laid out in a fresh `with_ctx` it panicked once any other test had loaded it.
 - Tests: in `export.rs`, plus `notes_become_comments_over_the_same_text`,
-  `italic_and_coloured_text_is_drawn_saved_and_exported`.
+  `italic_and_coloured_text_is_drawn_saved_and_exported`,
+  `highlighted_words_are_drawn_on_their_colour_printed_saved_and_exported`.
 
 ### R11 — egui workarounds depend on egui internals
 
@@ -594,6 +596,14 @@ scratchpad's text is the document's (`Doc::scratchpad`, saved, R9); whether it s
   `a_text_box_is_written_in_moved_and_resized_and_goes_where_its_text_goes`. The search
   bar is still drawn on the background; it lies over the top margin, which takes no clicks, unless
   the margin is very small.
+- **The docks' widgets take their ids from ids of their own** (`UiBuilder::id` around
+  `format_bar`, `page_bar` and `search_bar` in `App::frame`), never from how many widgets were drawn
+  before them. egui numbers a widget without an id of its own by its place among its parent's,
+  and the pages are drawn first: a text box's field going as the toolbar's colour button was
+  pressed changed every id in the toolbar, and the menu it had just opened closed again (egui keeps a
+  popup open only while its button is drawn with the same id). Something drawn before the docks
+  in `App::frame` may come and go; something inside a dock must not change the ids of what holds
+  a menu open. Guarded by `a_text_box_being_written_in_takes_a_colour_and_a_highlight_from_the_toolbar`.
 - **The toolbar is in groups (`ui::GROUPS`), and those that do not fit go into "⋯"**, the last
   first, which opens them in a second dock under the toolbar (rows as needed). Each group is
   measured as drawn (`tool_w`) and the fit is worked out from last frame's widths, so a group only
@@ -775,8 +785,12 @@ printed page breaks, wraps and justifies where the page shown does.
 
 - **Anything new drawn on a page goes into `PageLayout::ink`**, not straight onto the painter in
   `paint_layout`, or it shows on screen and not on paper. A new kind of `Ink` needs drawing in both.
-  Text is printed from the galleys' own sections (font, colour, underline, slant), so new character
-  formatting done through `run_format` prints without more work; one drawn by other shapes does not.
+  Text is printed from the galleys' own sections (font, colour, underline, slant) and the
+  highlights egui put at the start of each row's mesh (`print::highlights`, drawn first, under the
+  letters), so new character formatting done through `run_format` prints without more work; one
+  drawn by other shapes does not. Pages are laid out without marks, so those are the letters' own
+  highlights only. Checked by `printed_highlights` in
+  `highlighted_words_are_drawn_on_their_colour_printed_saved_and_exported`.
 - **Fonts are embedded from `FontBook::defs`**, the same files egui draws with, each char in the
   first face of its family's chain that has it, as egui picks. A font loaded some other way must
   go into `defs` too.
@@ -986,8 +1000,8 @@ pagination and R3 do not know them, and a header or footer change does not pagin
 - **A text box is pinned to a char and shows on its page** (`boxes_on`): pushed onto the next
   page with its text, it goes along; moved by hand, it is pinned again to the char under its
   top-left corner (`pin_box`). Its height grows to hold its text (`box_height`, at page size, R4).
-  Its text is one style; while a box is selected the toolbar's font, size, letters, colour and
-  alignment format the whole box (`format_box`, `tool_style`), and Ctrl+B/I/U do too.
+  Its text is one style; while a box is selected the toolbar's font, size, letters, colour,
+  highlight and alignment format the whole box (`format_box`, `tool_style`), and Ctrl+B/I/U do too.
 - **Clicking a box writes in it; the story keeps its caret.** A selected box not being written in
   takes Delete, Backspace and Escape (`box_key`); any other key, a typed letter or a click on the
   story lets it go. Changes to headers, footers and boxes are not undoable (R1).
@@ -997,6 +1011,7 @@ pagination and R3 do not know them, and a header or footer change does not pagin
 - Tests: `a_header_and_footer_from_the_insert_menu_show_each_pages_chapter_and_number_and_print`,
   `a_text_box_is_written_in_moved_and_resized_and_goes_where_its_text_goes`,
   `a_right_click_anywhere_on_a_text_box_offers_its_menu_whether_written_in_or_not`,
+  `a_text_box_being_written_in_takes_a_colour_and_a_highlight_from_the_toolbar`,
   `a_text_box_sent_to_the_back_lies_behind_the_text_and_pictures_and_comes_to_the_front_again`,
   `text_boxes_stay_with_their_char_and_where_it_was_once_it_is_deleted`,
   `files_from_before_footers_keep_their_page_numbers_as_a_footer`, and in `bands.rs`
@@ -2724,7 +2739,8 @@ carrier, over the page). `themes/snow` is the Magic Snow ported to it, shape for
   finger. The themes' menu is three tiles wide whichever it shows, or what a phone's screen has,
   with two to a row (`themes_wide`, `theme_row`: a menu never narrows again, so nothing in it may be
   wider); the Page menu's button keeps to `THEME_BUTTON_CHARS` of a theme's name (`theme_button`), for the menu
-  to have room beside it. The Gallery window
+  to have room beside it in a window 1280 points wide. A wider toolbar moves the Page menu right and
+  takes that room: a button of its own for the highlight flipped the menu to the left (§7). The Gallery window
   and the one that sends are no wider than the screen (`ui::window_width`, its themes one to three
   to a row, as cards: a theme's words on its card in two lines at most, and every part of a card
   keeping its room, so the buttons of a row stand in line; a tile without a picture is
@@ -2952,7 +2968,11 @@ a paste is plain text in the typing style, as before.
   where it is pasted (§7); source CSS paragraph margins are dropped (pasted paragraphs use their kind's
   default `space_before` and `space_after = 0`). Bold heading kinds' letters are not made bold too: they are drawn bold already,
   and taking the style off gives plain text back. Colour near black is the ink; colours too pale
-  for white paper are dropped.
+  for white paper are dropped. A highlight comes from `<mark>` (the toolbar's yellow,
+  `model::MARKER`) and from `background-color` on an element within a paragraph, never on a
+  paragraph or what holds it (a page's colour, a code editor's dark background); transparent (Google
+  Docs puts it on every word), white and backgrounds too dark to read ink on are none
+  (`parse_highlight`). Guarded by `html_highlights_behind_words_are_kept_and_backgrounds_of_pages_and_editors_are_not`.
 - **A pasted paragraph's format goes only onto a paragraph made of pasted text alone**, as the
   brush's does (R25): the first pasted paragraph joins the text before the caret and its mark
   takes that paragraph's format (as Enter would); the last joins the text after it and keeps the
@@ -3486,4 +3506,12 @@ result sent back, a stand-in answer in `api.test.mjs` and in `cloud::stand_in` (
   Ladybird keeps only in memory. A hint in `localStorage` would have worked there too, but it
   is written by the page before it leaves and can fall out of step with the session; the cookie
   is set and taken away by the Worker with the session itself (R33).
+- **2026-12-24 — A highlight is character formatting, behind the letters only.** Asked for text
+  boxes, it is a `Style` field like colour, so the story's text has it too and a box's whole text
+  takes it as it takes a colour. It is drawn as egui's text background (in the story cut to the letters' height),
+  never as the box's fill. The text colour's menu offers light marker colours and any other, under
+  the letters' colours: a button of its own widened the toolbar by 27 points, which at 1280 put the
+  themes' menu over the Page menu (R36). Word gets the colour as chosen through shading (`w:shd`)
+  rather than `w:highlight`, whose sixteen colours are loud. Marks of notes and search results lie
+  over it.
 - **Contents heading is "Contents"** (English), in the app and in Word.
