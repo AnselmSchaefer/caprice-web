@@ -225,11 +225,19 @@ rounds line heights to whole pixels and can **wrap a word differently**. So:
   compared).
 - **If you add anything drawn on a page,** measure it at page size and multiply by the scale; never
   let its height come from the zoomed layout.
-- Known gap: when zoomed text wraps into one line more than at page size, its paragraph is a line
-  taller on screen than pagination assumed.
+- **A text box's lines are the page-size layout's** (`box_galley`, `set_rows_at`): each holds the
+  same words and lies at its place there × zoom; only its letters are set at the zoom. A box lies
+  over a picture as often as not, and laid out anew at each zoom its text slid against it (whole-pixel
+  line heights added up line by line, and one zoom in ten wrapped a word elsewhere). The field it is
+  written in shows the same galley, so its rows stay as egui expects them: one glyph a char, each row
+  reaching to the next.
+- Known gap: when the story's zoomed text wraps into one line more than at page size, its paragraph
+  is a line taller on screen than pagination assumed.
 - Tests: `text_fills_the_page_the_same_at_every_zoom`,
   `lines_keep_their_spacing_when_zoomed_text_wraps_differently`,
-  `a_chapter_fills_the_page_the_same_at_every_zoom`, `the_contents_take_the_same_room_at_every_zoom`.
+  `a_chapter_fills_the_page_the_same_at_every_zoom`, `the_contents_take_the_same_room_at_every_zoom`,
+  `a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom` and, in the app,
+  `zooming_leaves_a_text_box_s_text_where_it_is_on_the_page`.
 
 ### R5 — A page index is not a caret position
 
