@@ -6677,6 +6677,44 @@ mod tests {
     }
 
     #[test]
+    fn zooming_leaves_a_text_box_s_text_where_it_is_on_the_page() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        let lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\nthe last of them, right above something in a picture";
+        let b = h.new_text_box("No border", "x");
+        h.app.doc.boxes[0].text = lines.into();
+        // Each line of the box as painted, in page points from the page's top.
+        let tops = |h: &Harness| -> Vec<f32> {
+            let galley = h.painted.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.job.text == lines => Some(t),
+                _ => None,
+            });
+            let t = galley.expect("the box's text is painted");
+            t.galley.rows.iter().map(|r| (t.pos.y + r.pos.y - h.app.last_page_rect.top()) / h.app.zoom).collect()
+        };
+        for writing in [true, false] {
+            if !writing {
+                h.key(Key::Escape, Modifiers::NONE);
+            }
+            h.frames(3, vec![], Modifiers::NONE);
+            assert_eq!((h.app.boxes.selected, h.app.boxes.editing), (Some(b.id), writing));
+            let before = tops(&h);
+            let mut zooms = Vec::new();
+            for by in [1.07f32, 1.07, 1.07, 1.07, 0.8, 0.9, 0.9] {
+                h.frames(2, vec![egui::Event::Zoom(by)], Modifiers::NONE);
+                zooms.push(h.app.zoom);
+                let now = tops(&h);
+                assert_eq!(now.len(), before.len(), "writing {writing}: as many lines at zoom {}", h.app.zoom);
+                for (k, (a, b)) in now.iter().zip(&before).enumerate() {
+                    // A pixel each: rows are drawn on whole ones.
+                    assert!((a - b).abs() * h.app.zoom <= 1.6, "writing {writing}: line {k} at {a}, not {b}, at zoom {}", h.app.zoom);
+                }
+            }
+            assert!(zooms.iter().any(|z| (z - zooms[0]).abs() > 0.1), "zoomed: {zooms:?}");
+        }
+    }
+
+    #[test]
     fn a_right_click_anywhere_on_a_text_box_offers_its_menu_whether_written_in_or_not() {
         let mut h = Harness::new();
         h.frames(3, vec![], Modifiers::NONE);

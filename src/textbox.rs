@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use eframe::egui::epaint::text::Row;
 
 use crate::App;
 use crate::bands::rgb;
@@ -81,23 +82,76 @@ pub fn shown_style(b: &TextBox) -> Style {
 }
 
 /// The box's text laid out at scale `sc`, from the top-left of the room for it.
+///
+/// The lines are those of the page-size layout, each on its place there times `sc`, with its
+/// letters set at `sc`. Laid out anew at each zoom, egui's whole-pixel line heights and a word
+/// wrapping sooner or later moved the text against the page as the writer zoomed (R4).
 pub fn box_galley(ctx: &egui::Context, b: &TextBox, sc: f32) -> Arc<egui::Galley> {
     let attrs = ParaAttrs { align: b.style.para.align, ..ParaAttrs::default() };
-    let width = (b.size.x - inset(b.look).1).max(8.0) * sc;
-    let mut job = paragraph_job(ctx, &b.text, &[], &shown_style(b), attrs, sc, width, &[]);
-    // egui centres rows around the left edge of the galley; a field shows the galley from its
-    // left. So rows are laid out from the left and then moved within the width.
-    job.halign = egui::Align::LEFT;
-    let g = ctx.fonts_mut(|f| f.layout_job(job));
-    if !matches!(attrs.align, Align::Center | Align::Right) {
-        return g;
+    let width = (b.size.x - inset(b.look).1).max(8.0);
+    let style = shown_style(b);
+    let lay = |text: &str, sc: f32, width: f32| {
+        let mut job = paragraph_job(ctx, text, &[], &style, attrs, sc, width, &[]);
+        // egui centres rows around the left edge of the galley; a field shows the galley from its
+        // left. So rows are laid out from the left and then moved within the width.
+        job.halign = egui::Align::LEFT;
+        ctx.fonts_mut(|f| f.layout_job(job))
+    };
+    let page = lay(&b.text, 1.0, width);
+    let zoomed = (sc - 1.0).abs() > 1e-4;
+    if !zoomed && !matches!(attrs.align, Align::Center | Align::Right) {
+        return page;
     }
-    let mut placed = (*g).clone();
-    for row in &mut placed.rows {
-        let free = (width - row.size.x).max(0.0);
-        row.pos.x = if attrs.align == Align::Center { free / 2.0 } else { free };
+    let mut g = if zoomed { (*lay(&b.text, sc, width * sc)).clone() } else { (*page).clone() };
+    if zoomed {
+        set_rows_at(&mut g, &page, &b.text, sc, |line, stretched| {
+            let set = lay(line, sc, f32::INFINITY).rows[0].row.clone();
+            if !stretched {
+                return set;
+            }
+            // egui stretches a line only where a word wraps after it: one that never fits follows.
+            let full = set.glyphs.last().map_or(0.0, |gl| gl.max_x()).max(width * sc);
+            let never_fits = "W".repeat((full / (style.size * sc * 0.4)) as usize + 2);
+            let wrapped = lay(&format!("{line}{never_fits}"), sc, full).rows[0].row.clone();
+            // A line broken inside a word is full as it is.
+            if wrapped.glyphs.len() == set.glyphs.len() { wrapped } else { set }
+        });
     }
-    Arc::new(placed)
+    for row in &mut g.rows {
+        let free = (width * sc - row.size.x).max(0.0);
+        row.pos.x = match attrs.align {
+            Align::Center => free / 2.0,
+            Align::Right => free,
+            _ => 0.0,
+        };
+    }
+    Arc::new(g)
+}
+
+/// Give `g`, `text` laid out at scale `sc`, the rows of `page`, the same text at page size: each
+/// holds the same chars, set by `line` (told whether it is stretched to the full width), and lies
+/// where it does there times `sc` (on a whole pixel, so the letters stay crisp).
+fn set_rows_at(g: &mut egui::Galley, page: &egui::Galley, text: &str, sc: f32, line: impl Fn(&str, bool) -> Arc<Row>) {
+    let ppp = g.pixels_per_point;
+    let on_pixel = |y: f32| (y * sc * ppp).round() / ppp;
+    g.rows = page.rows.clone();
+    (g.rect, g.mesh_bounds) = (Rect::from_min_size(Pos2::ZERO, vec2(0.0, page.size().y * sc)), Rect::NOTHING);
+    (g.num_vertices, g.num_indices) = (0, 0);
+    let (mut rest, last) = (text, g.rows.len() - 1);
+    for (k, placed) in g.rows.iter_mut().enumerate() {
+        let end = rest.char_indices().nth(placed.glyphs.len()).map_or(rest.len(), |(b, _)| b);
+        let set = line(&rest[..end], g.job.justify && !placed.ends_with_newline && k < last);
+        rest = &rest[end + usize::from(placed.ends_with_newline)..];
+        let (top, bottom) = (on_pixel(placed.pos.y), on_pixel(placed.pos.y + placed.size.y));
+        placed.pos.y = top;
+        placed.row = set;
+        // As tall as the way to the next row, or what is selected shows gaps between them.
+        Arc::make_mut(&mut placed.row).size.y = bottom - top;
+        g.rect.max.x = g.rect.max.x.max(placed.size.x);
+        g.mesh_bounds |= placed.visuals.mesh_bounds.translate(placed.pos.to_vec2());
+        g.num_vertices += placed.visuals.mesh.vertices.len();
+        g.num_indices += placed.visuals.mesh.indices.len();
+    }
 }
 
 /// How tall the box is, in page points: as tall as it was made, or as its text needs.
@@ -544,5 +598,50 @@ impl App {
         {
             b.at = c;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::with_ctx;
+
+    #[test]
+    fn a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom() {
+        with_ctx(|ctx| {
+            let text = "asdsd asdas da\nasda\n\ndas\nEdwin konnte die ganze Nacht nicht schlafen, er starrte an die Decke und \
+                        stellte sich vor, dass sie sich plötzlich öffnet und der gestreifte Junge auf ihn herabblicken würde.\n";
+            for (look, align) in [(BoxLook::Bare, Align::Left), (BoxLook::Quote, Align::Center), (BoxLook::Shaded, Align::Right), (BoxLook::Bare, Align::Justify)] {
+                for w in (90..400).step_by(7) {
+                    let mut style = Style::new("x");
+                    style.para.align = align;
+                    let size = vec2(w as f32, 60.0);
+                    let b = TextBox { id: 1, at: 0, pos: Vec2::ZERO, size, text: text.into(), style, look, color: [0; 3], behind: false, clear: false };
+                    let page = box_galley(ctx, &b, 1.0);
+                    for sc in [0.37f32, 0.7237, 0.94, 1.13, 1.37, 1.6, 2.9] {
+                        let g = box_galley(ctx, &b, sc);
+                        let what = format!("{look:?} {w} wide at zoom {sc}");
+                        let words = |g: &egui::Galley| g.rows.iter().map(|r| r.text()).collect::<Vec<_>>();
+                        assert_eq!(words(&g), words(&page), "{what}: the same words on each line");
+                        assert!((g.size().y - page.size().y * sc).abs() < 0.01, "{what}: as tall");
+                        for (k, (z, p)) in g.rows.iter().zip(&page.rows).enumerate() {
+                            assert!((z.pos.y - p.pos.y * sc).abs() <= 0.5, "{what}: line {k} at {}, not {}", z.pos.y, p.pos.y * sc);
+                            assert_eq!(z.ends_with_newline, p.ends_with_newline);
+                            // Its first and last letters are where they are on the page: a word nearer or further by a hair.
+                            for (z, p, side) in [(z.rect().left(), p.rect().left(), "left"), (z.rect().right(), p.rect().right(), "right")] {
+                                assert!((z - p * sc).abs() <= 1.0 + 0.03 * size.x * sc, "{what}, {align:?}: line {k} ends at {z}, not {}, on the {side}", p * sc);
+                            }
+                        }
+                        for pair in g.rows.windows(2) {
+                            assert!((pair[0].rect().bottom() - pair[1].rect().top()).abs() < 0.01, "{what}: no gap between lines selected");
+                        }
+                        // The caret goes to the same places, from the first char to the last.
+                        let end = g.end();
+                        assert_eq!(end, page.end(), "{what}");
+                        assert!((g.pos_from_cursor(end).top() - page.pos_from_cursor(end).top() * sc).abs() <= 0.5, "{what}: the caret at the end");
+                    }
+                }
+            }
+        });
     }
 }
