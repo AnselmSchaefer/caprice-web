@@ -11,6 +11,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: the desktop's D-Bus, for accesskit on Linux; not in the browser build" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant: the desktop's D-Bus, for accesskit on Linux; not in the browser build" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: the desktop's D-Bus, for accesskit on Linux; not in the browser build" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus: the desktop's D-Bus, for accesskit on Linux; not in the browser build. A program on the writer's own session bus could cut off screen readers. Goes when accesskit moves to zbus 6.9" },
 ]
 
 [licenses]

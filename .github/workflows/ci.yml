@@ -3,6 +3,9 @@
 # build it tested is kept, for deploy.yml to put live by hand. Nothing here deploys.
 # Third-party actions are pinned to a commit, with the release it is in a comment (Dependabot
 # keeps both up to date).
+# What is checked is in check.sh, which runs here and on a developer's machine alike; this installs what
+# it needs. Whatever it installs is fixed to a version, so that a run fails for the change it tests
+# and not for the day it runs on.
 name: CI
 
 on:
@@ -20,8 +23,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Clippy warnings there are already; more fails the run (AGENTS.md, "Done means").
-  CLIPPY_WARNINGS_ALLOWED: 15
 
 jobs:
   desktop:
@@ -32,40 +33,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust, stable
+          # And the commit before, which the advisories are compared with: main, for a pull request.
+          fetch-depth: 2
+      - name: Rust, the version check.sh names
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
+          rust=$(grep -oE '^RUST=[0-9.]+' check.sh | cut -d= -f2)
+          rustup toolchain install "$rust" --profile minimal --component clippy
+          rustup default "$rust"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop
       - name: The fonts the tests measure pages with
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-liberation
       - name: Tests
-        run: cargo test --locked
-      # The tests play each theme of themes/ from its source, never its module (R36): so the
-      # modules checked in must be what those sources build to, byte for byte.
+        run: ./check.sh tests
       - name: Theme programs' modules are their sources built (R36)
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
-          themes/build.sh
-          git diff --exit-code --stat -- tests/fixtures
+          ./check.sh fixtures
       - name: Clippy, with no warnings beyond those already there
-        run: |
-          set +e
-          out=$(cargo clippy --locked --all-targets 2>&1)
-          status=$?
-          set -e
-          echo "$out" | grep -E "^(warning|error)" | sort | uniq -c
-          [ $status -eq 0 ] || { echo "clippy failed"; exit 1; }
-          n=$(echo "$out" | grep -oE 'generated [0-9]+ warnings?' | grep -oE '[0-9]+' | sort -n | tail -1)
-          echo "clippy: ${n:-0} warnings, ${CLIPPY_WARNINGS_ALLOWED} allowed"
-          [ "${n:-0}" -le "$CLIPPY_WARNINGS_ALLOWED" ] || { echo "$out"; exit 1; }
+        run: ./check.sh clippy
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.20.2
-      - name: Dependencies (vulnerabilities, licences, sources; deny.toml)
-        run: cargo deny --locked check
+      - name: Dependencies (licences, sources; deny.toml)
+        run: ./check.sh dependencies
+      # Those main has too only warn: they are published on any day, and failed whatever was being
+      # changed then. advisories.yml looks for them every day.
+      - name: Dependencies' advisories, those this change brings in
+        env:
+          CAPRICE_BASE: HEAD^1
+        run: ./check.sh advisories
 
   browser:
     name: "Browser: build, smoke test"
@@ -117,11 +115,9 @@ jobs:
         working-directory: web
         run: npm ci --ignore-scripts
       - name: Stories API, in the Workers runtime (Miniflare)
-        working-directory: web
-        run: node --test api/api.test.mjs
+        run: ./check.sh api
       - name: Theme programs' host in the browser makes the words the tests' player makes (R36)
-        working-directory: web
-        run: node --test theme-worker.test.mjs
+        run: ./check.sh host
       - name: Chromium for the smoke test
         working-directory: web
         # The browser alone, in seconds. The runner has the libraries Chromium needs; --with-deps
@@ -129,21 +125,12 @@ jobs:
         # draws with its own fonts, Chromium with its own SwiftShader), and the mirrors were often so
         # slow that it waited five minutes for them before going on without.
         run: npx playwright-core install chromium
-      - name: Build
-        run: |
-          node toolchain/fetch.mjs
-          ./web/build.sh
-      - name: Every file fits Cloudflare's 25 MiB a file
-        run: |
-          echo "the .wasm: $(( $(stat -c %s web/dist/*_bg.wasm) / 1048576 )) MiB; all of it: $(du -sm web/dist | cut -f1) MiB"
-          big=$(find web/dist -type f -size +25599k)
-          [ -z "$big" ] || { echo "over 25 MiB: $big"; exit 1; }
+      - name: Build, every file within Cloudflare's 25 MiB
+        run: ./check.sh build
       - name: Smoke test, served with the headers readers get
-        run: |
-          mkdir -p "$RUNNER_TEMP/smoke"
-          node web/serve.mjs 8080 &
-          sleep 1
-          node web/smoke.mjs "$RUNNER_TEMP/smoke"
+        env:
+          SMOKE_OUT: ${{ runner.temp }}/smoke
+        run: ./check.sh smoke
       - name: Screenshots, if it failed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

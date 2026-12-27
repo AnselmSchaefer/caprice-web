@@ -42,13 +42,27 @@ behaviour**: its rules (§4) say what depends on what, and which tests guard eac
 
 ## Done means
 
+- **`./check.sh` passes before anything is pushed.** It is every check CI makes (CI calls the same
+  script), so a failure there should have shown here first; the points below say what is in it.
+  While working, run the ones your change touches (`./check.sh clippy api`); all of them
+  take about 15 minutes.
+- **A pull request is done when CI is green on its last commit**, not when it is opened. Look at the
+  run after each push. If it failed, read the log (`gh run view <id> --log-failed`), fix the cause and
+  push again, without being asked; never hand back a red one without saying so and why.
+- A failure your change did not cause is fixed where it comes from, in a commit of its own, so the
+  next change does not meet it: never by running it again until it passes, or by loosening a check.
 - `cargo test` passes, and clippy has no warnings beyond the ones already there (15 today).
 - `web/build.sh` builds, and `web/smoke.mjs` passes (it exits 1 on any failed check or page error).
 - `node --test web/api/api.test.mjs` passes when `web/api` or `web/wrangler.jsonc` changed, and
   `node --test web/theme-worker.test.mjs` when theme programs' hosts or fixtures did.
 - CI (`.github/workflows/ci.yml`) runs all of these on every push, plus `cargo deny check`
-  (`deny.toml`: vulnerabilities, licences, sources). A new advisory is looked at, not ignored
+  (`deny.toml`: vulnerabilities, licences, sources). Advisories are published on any day, so a change
+  fails only for those it brings in; for the ones already on `main`, `advisories.yml` looks every day
+  and opens an issue. A new advisory is looked at, not ignored
   blindly: fix it, or name it in `deny.toml` with the reason it does not reach Caprice.
+- **Nothing CI uses changes by itself**: Rust (`RUST` in `check.sh`), the nightly, tools, actions and
+  npm packages are fixed versions, moved on by a commit. A new check goes in `check.sh`, never in
+  `ci.yml` alone, and must not fail for something outside the repository.
 - The browser build uses the nightly named in `web/build.sh`; change the date there only, with
   `rustup toolchain install <it> -c rust-src -t wasm32-unknown-unknown`.
 - Behaviour you can see in the app has an app-level test (`Harness` in `main.rs`). A bug fix has a
