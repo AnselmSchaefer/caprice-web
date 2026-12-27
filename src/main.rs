@@ -6677,6 +6677,45 @@ mod tests {
     }
 
     #[test]
+    fn a_text_box_made_taller_by_its_text_follows_its_handles_from_where_it_is_shown() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.new_text_box("No border", "x");
+        h.app.doc.boxes[0].text = "sdsd\nsd\nsd\nsdsdsdsd\nsdsd\nassdxas\nassd\nsdsdddd".into();
+        h.frames(2, vec![], Modifiers::NONE);
+        let made = h.app.doc.boxes[0].size.y;
+        let shown = |h: &Harness| textbox::box_rect(&h.ctx, &h.app.doc.boxes[0]);
+        let drag = |h: &mut Harness, from: egui::Pos2, by: egui::Vec2| {
+            let from = from.to_vec2();
+            h.drag(h.on_page(from), h.on_page(from + by));
+        };
+        let was = shown(&h);
+        assert!(was.height() > made + 40.0, "its text needs more than it was made: {} and {made}", was.height());
+
+        // By its side it gets wider, and no taller for good than it was made.
+        drag(&mut h, was.right_center(), egui::vec2(30.0, 0.0));
+        assert!((shown(&h).width() - was.width() - 30.0).abs() < 2.0);
+        assert_eq!(h.app.doc.boxes[0].size.y, made);
+
+        // Dragged shorter, its text refuses; the bottom then goes down with the pointer at once, not
+        // only once the height refused is made up for.
+        let was = shown(&h);
+        drag(&mut h, was.center_bottom(), egui::vec2(0.0, -50.0));
+        assert_eq!(shown(&h), was, "as tall as its text");
+        drag(&mut h, was.center_bottom(), egui::vec2(0.0, 25.0));
+        let taller = shown(&h);
+        assert!((taller.bottom() - was.bottom() - 25.0).abs() < 2.0 && taller.top() == was.top(), "{taller:?} from {was:?}");
+
+        // The top goes up with it, and down no further than the text leaves room for: the bottom stays.
+        drag(&mut h, taller.center_top(), egui::vec2(0.0, -20.0));
+        assert!((shown(&h).top() - taller.top() + 20.0).abs() < 2.0 && (shown(&h).bottom() - taller.bottom()).abs() < 0.01);
+        let from = shown(&h).center_top();
+        drag(&mut h, from, egui::vec2(0.0, 120.0));
+        assert!((shown(&h).bottom() - taller.bottom()).abs() < 0.01, "{:?} from {taller:?}", shown(&h));
+        assert!((shown(&h).height() - was.height()).abs() < 0.01, "as tall as its text");
+    }
+
+    #[test]
     fn zooming_leaves_a_text_box_s_text_where_it_is_on_the_page() {
         let mut h = Harness::new();
         h.frames(3, vec![], Modifiers::NONE);

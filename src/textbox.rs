@@ -86,35 +86,45 @@ pub fn shown_style(b: &TextBox) -> Style {
 /// The lines are those of the page-size layout, each on its place there times `sc`, with its
 /// letters set at `sc`. Laid out anew at each zoom, egui's whole-pixel line heights and a word
 /// wrapping sooner or later moved the text against the page as the writer zoomed (R4).
+/// Zoomed, each line is laid out once and the whole text never: every frame of a zoom sets every
+/// letter anew, and the more of them go into egui's letter texture, the sooner it is full and made
+/// again, a frame that hangs for a tenth of a second and more.
 pub fn box_galley(ctx: &egui::Context, b: &TextBox, sc: f32) -> Arc<egui::Galley> {
     let attrs = ParaAttrs { align: b.style.para.align, ..ParaAttrs::default() };
     let width = (b.size.x - inset(b.look).1).max(8.0);
     let style = shown_style(b);
-    let lay = |text: &str, sc: f32, width: f32| {
+    // `more`: a letter comes after the text, too far off to fit on its line.
+    let lay = |text: &str, sc: f32, width: f32, more: bool| {
         let mut job = paragraph_job(ctx, text, &[], &style, attrs, sc, width, &[]);
         // egui centres rows around the left edge of the galley; a field shows the galley from its
         // left. So rows are laid out from the left and then moved within the width.
         job.halign = egui::Align::LEFT;
+        if more {
+            job.append("W", width, job.sections[0].format.clone());
+        }
         ctx.fonts_mut(|f| f.layout_job(job))
     };
-    let page = lay(&b.text, 1.0, width);
+    let page = lay(&b.text, 1.0, width, false);
     let zoomed = (sc - 1.0).abs() > 1e-4;
     if !zoomed && !matches!(attrs.align, Align::Center | Align::Right) {
         return page;
     }
-    let mut g = if zoomed { (*lay(&b.text, sc, width * sc)).clone() } else { (*page).clone() };
+    let mut g = (*page).clone();
     if zoomed {
-        set_rows_at(&mut g, &page, &b.text, sc, |line, stretched| {
-            let set = lay(line, sc, f32::INFINITY).rows[0].row.clone();
-            if !stretched {
-                return set;
+        set_rows_at(&mut g, &b.text, sc, |line, stretched| {
+            // egui stretches a line only where a word wraps after it.
+            let wrapped = |full: f32| {
+                let row = lay(line, sc, full, true).rows[0].row.clone();
+                (row.glyphs.len() == line.chars().count()).then_some(row)
+            };
+            if stretched && let Some(row) = wrapped(width * sc) {
+                return row;
             }
-            // egui stretches a line only where a word wraps after it: one that never fits follows.
-            let full = set.glyphs.last().map_or(0.0, |gl| gl.max_x()).max(width * sc);
-            let never_fits = "W".repeat((full / (style.size * sc * 0.4)) as usize + 2);
-            let wrapped = lay(&format!("{line}{never_fits}"), sc, full).rows[0].row.clone();
-            // A line broken inside a word is full as it is.
-            if wrapped.glyphs.len() == set.glyphs.len() { wrapped } else { set }
+            let set = lay(line, sc, f32::INFINITY, false).rows[0].row.clone();
+            // At this zoom the line can be wider than the box by a hair. One broken inside a word is
+            // full as it is.
+            let full = set.glyphs.last().map_or(0.0, |gl| gl.max_x());
+            if stretched && full > width * sc { wrapped(full.ceil()).unwrap_or(set) } else { set }
         });
     }
     for row in &mut g.rows {
@@ -128,14 +138,13 @@ pub fn box_galley(ctx: &egui::Context, b: &TextBox, sc: f32) -> Arc<egui::Galley
     Arc::new(g)
 }
 
-/// Give `g`, `text` laid out at scale `sc`, the rows of `page`, the same text at page size: each
-/// holds the same chars, set by `line` (told whether it is stretched to the full width), and lies
-/// where it does there times `sc` (on a whole pixel, so the letters stay crisp).
-fn set_rows_at(g: &mut egui::Galley, page: &egui::Galley, text: &str, sc: f32, line: impl Fn(&str, bool) -> Arc<Row>) {
+/// Zoom `g`, `text` laid out at page size, to scale `sc`: each row holds the same chars, set by
+/// `line` (told whether it is stretched to the full width), and lies where it did times `sc` (on a
+/// whole pixel, so the letters stay crisp).
+fn set_rows_at(g: &mut egui::Galley, text: &str, sc: f32, line: impl Fn(&str, bool) -> Arc<Row>) {
     let ppp = g.pixels_per_point;
     let on_pixel = |y: f32| (y * sc * ppp).round() / ppp;
-    g.rows = page.rows.clone();
-    (g.rect, g.mesh_bounds) = (Rect::from_min_size(Pos2::ZERO, vec2(0.0, page.size().y * sc)), Rect::NOTHING);
+    (g.rect, g.mesh_bounds) = (Rect::from_min_size(Pos2::ZERO, vec2(0.0, g.size().y * sc)), Rect::NOTHING);
     (g.num_vertices, g.num_indices) = (0, 0);
     let (mut rest, last) = (text, g.rows.len() - 1);
     for (k, placed) in g.rows.iter_mut().enumerate() {
@@ -201,7 +210,8 @@ impl Doc {
 /// A move or resize of a box by the pointer.
 struct BoxDrag {
     id: u64,
-    /// The box when it began, in page points; the handle dragged (none: the whole box moves).
+    /// The box as shown when it began, in page points (as tall as its text, if that needs more than
+    /// the height it was made); the handle dragged (none: the whole box moves).
     start: Rect,
     handle: Option<Handle>,
     dragged: Vec2,
@@ -409,7 +419,7 @@ impl App {
             }
             if resp.drag_started() {
                 self.boxes.selected = Some(id);
-                self.boxes.drag = Some(BoxDrag { id, start: Rect::from_min_size(b.pos.to_pos2(), b.size), handle: None, dragged: Vec2::ZERO });
+                self.boxes.drag = Some(BoxDrag { id, start: box_rect(&ctx, &b), handle: None, dragged: Vec2::ZERO });
             }
             self.box_menu(&resp, id);
             if let Some(field) = field {
@@ -541,7 +551,7 @@ impl App {
                 ui.output_mut(|o| o.cursor_icon = h.cursor());
             }
             if r.drag_started() {
-                self.boxes.drag = Some(BoxDrag { id: b.id, start: Rect::from_min_size(b.pos.to_pos2(), b.size), handle: Some(h), dragged: Vec2::ZERO });
+                self.boxes.drag = Some(BoxDrag { id: b.id, start: box_rect(ctx, b), handle: Some(h), dragged: Vec2::ZERO });
             }
             self.follow_box_drag(ctx, &r, i, sc);
         }
@@ -557,7 +567,7 @@ impl App {
             let Some(b) = self.doc.boxes.iter_mut().find(|b| b.id == id) else { return };
             match handle {
                 None => {
-                    let max = (page - start.size()).max(Vec2::ZERO);
+                    let max = (page - b.size).max(Vec2::ZERO);
                     b.pos = (start.min.to_vec2() + by).clamp(Vec2::ZERO, max);
                 }
                 Some(h) => {
@@ -568,13 +578,20 @@ impl App {
                         1 => max.x = (max.x + by.x).max(min.x + MIN_SIZE.x).min(page.x),
                         _ => {}
                     }
+                    b.size.x = max.x - min.x;
+                    // No shorter than its text needs: a height it is not shown at would have to be dragged
+                    // back before it grew again, and its top would push the whole box down.
+                    let least = box_height(ctx, &TextBox { size: vec2(b.size.x, MIN_SIZE.y), ..b.clone() });
                     match h.ky {
-                        -1 => min.y = (min.y + by.y).min(max.y - MIN_SIZE.y).max(0.0),
-                        1 => max.y = (max.y + by.y).max(min.y + MIN_SIZE.y).min(page.y),
+                        -1 => min.y = (min.y + by.y).min(max.y - least).max(0.0),
+                        1 => max.y = (max.y + by.y).min(page.y).max(min.y + least),
                         _ => {}
                     }
                     b.pos = min.to_vec2();
-                    b.size = max - min;
+                    // Dragged by its side, it stays as tall as it was made, however tall its text makes it.
+                    if h.ky != 0 {
+                        b.size.y = max.y - min.y;
+                    }
                 }
             }
             self.doc.version += 1;
@@ -605,6 +622,20 @@ impl App {
 mod tests {
     use super::*;
     use crate::layout::with_ctx;
+
+    #[test]
+    fn a_text_box_zoomed_lays_out_each_of_its_lines_once() {
+        with_ctx(|ctx| {
+            let text = "Edwin konnte die ganze Nacht nicht schlafen, er starrte an die Decke und stellte sich vor, dass sie sich öffnet.";
+            let b = TextBox { id: 1, at: 0, pos: Vec2::ZERO, size: vec2(150.0, 60.0), text: text.into(), style: Style::new("x"), look: BoxLook::Bare, color: [0; 3], behind: false, clear: false };
+            let lines = box_galley(ctx, &b, 1.0).rows.len();
+            assert!(lines > 3, "{lines}");
+            let laid_out = || ctx.fonts_mut(|f| f.num_galleys_in_cache());
+            let before = laid_out();
+            box_galley(ctx, &b, 1.37);
+            assert_eq!(laid_out() - before, lines, "a layout a line, and none of the whole text");
+        });
+    }
 
     #[test]
     fn a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom() {

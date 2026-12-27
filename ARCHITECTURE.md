@@ -230,13 +230,17 @@ rounds line heights to whole pixels and can **wrap a word differently**. So:
   over a picture as often as not, and laid out anew at each zoom its text slid against it (whole-pixel
   line heights added up line by line, and one zoom in ten wrapped a word elsewhere). The field it is
   written in shows the same galley, so its rows stay as egui expects them: one glyph a char, each row
-  reaching to the next.
+  reaching to the next. Each line is laid out once at the zoom and the whole text never (justified, a
+  line can take more): a zoom sets every letter at a new size each frame, and what it adds to egui's
+  letter texture brings nearer the frame in which that is full, doubled and uploaded whole (30 to
+  280 ms in the browser). Laid out whole as well, zooming hung once more often (2026-12-27).
 - Known gap: when the story's zoomed text wraps into one line more than at page size, its paragraph
   is a line taller on screen than pagination assumed.
 - Tests: `text_fills_the_page_the_same_at_every_zoom`,
   `lines_keep_their_spacing_when_zoomed_text_wraps_differently`,
   `a_chapter_fills_the_page_the_same_at_every_zoom`, `the_contents_take_the_same_room_at_every_zoom`,
-  `a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom` and, in the app,
+  `a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom`,
+  `a_text_box_zoomed_lays_out_each_of_its_lines_once` and, in the app,
   `zooming_leaves_a_text_box_s_text_where_it_is_on_the_page`.
 
 ### R5 — A page index is not a caret position
@@ -1007,7 +1011,11 @@ pagination and R3 do not know them, and a header or footer change does not pagin
   print asks once for all pages.
 - **A text box is pinned to a char and shows on its page** (`boxes_on`): pushed onto the next
   page with its text, it goes along; moved by hand, it is pinned again to the char under its
-  top-left corner (`pin_box`). Its height grows to hold its text (`box_height`, at page size, R4).
+  top-left corner (`pin_box`). Its height grows to hold its text (`box_height`, at page size, R4),
+  so **the height shown is not always the one stored** (`TextBox::size`): a handle's drag starts from
+  the box as shown (`box_rect`), and never stores a height its text refuses. From the stored one, the
+  pointer first had to make up the difference before the box followed it. A side's handle leaves the
+  stored height alone, so a box made wider can get shorter again.
   Its text is one style; while a box is selected the toolbar's font, size, letters, colour,
   highlight and alignment format the whole box (`format_box`, `tool_style`), and Ctrl+B/I/U do too.
 - **Clicking a box writes in it; the story keeps its caret.** A selected box not being written in
@@ -1018,6 +1026,7 @@ pagination and R3 do not know them, and a header or footer change does not pagin
   (`box_menu` on both); with it on the box alone, only the thin edge around the text opened it.
 - Tests: `a_header_and_footer_from_the_insert_menu_show_each_pages_chapter_and_number_and_print`,
   `a_text_box_is_written_in_moved_and_resized_and_goes_where_its_text_goes`,
+  `a_text_box_made_taller_by_its_text_follows_its_handles_from_where_it_is_shown`,
   `a_right_click_anywhere_on_a_text_box_offers_its_menu_whether_written_in_or_not`,
   `a_text_box_being_written_in_takes_a_colour_and_a_highlight_from_the_toolbar`,
   `a_text_box_sent_to_the_back_lies_behind_the_text_and_pictures_and_comes_to_the_front_again`,
