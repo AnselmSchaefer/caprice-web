@@ -53,7 +53,7 @@ jobs:
           ./check.sh fixtures
       - name: Clippy, with no warnings beyond those already there
         run: ./check.sh clippy
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-deny@0.20.2
       - name: Dependencies (licences, sources; deny.toml)
@@ -88,7 +88,7 @@ jobs:
         run: |
           cargo +"$NIGHTLY" fetch --locked
           cargo +"$NIGHTLY" fetch --locked --manifest-path "$(rustc +"$NIGHTLY" --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: trunk@0.22.1,wasm-bindgen@0.2.130
       # The compiler theme programs are built with in the writer's tab (R36): the release of the
@@ -106,7 +106,7 @@ jobs:
           path: target/toolchain
           key: toolchain-${{ hashFiles('toolchain/**', 'theme-sdk/**') }}
           restore-keys: toolchain-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
