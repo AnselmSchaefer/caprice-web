@@ -16,7 +16,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use eframe::egui::epaint::text::Row;
 
-use crate::App;
+use crate::{App, letters};
 use crate::bands::rgb;
 use crate::images::Handle;
 use crate::layout::{Ink, paragraph_job};
@@ -90,6 +90,12 @@ pub fn shown_style(b: &TextBox) -> Style {
 /// letter anew, and the more of them go into egui's letter texture, the sooner it is full and made
 /// again, a frame that hangs for a tenth of a second and more.
 pub fn box_galley(ctx: &egui::Context, b: &TextBox, sc: f32) -> Arc<egui::Galley> {
+    let set = letters::set_at(ctx, sc);
+    letters::scaled(box_galley_set(ctx, b, set), sc / set)
+}
+
+/// `box_galley` with the letters set at `sc` itself, on the move or not (`letters.rs`).
+fn box_galley_set(ctx: &egui::Context, b: &TextBox, sc: f32) -> Arc<egui::Galley> {
     let attrs = ParaAttrs { align: b.style.para.align, ..ParaAttrs::default() };
     let width = (b.size.x - inset(b.look).1).max(8.0);
     let style = shown_style(b);

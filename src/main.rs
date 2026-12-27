@@ -20,6 +20,7 @@ mod images;
 mod layout;
 mod making;
 mod leave;
+mod letters;
 mod live;
 mod model;
 mod motion;
@@ -6674,6 +6675,52 @@ mod tests {
             self.type_text(text);
             self.app.doc.boxes.last().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn a_long_pinch_sets_the_letters_at_few_sizes_and_crisp_once_it_rests() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        let story = "It was nearly midnight and the Prime Minister sat alone in his office. ".repeat(4);
+        h.type_text(&story);
+        h.new_text_box("No border", "Set apart");
+        // Where the first letter's picture is in egui's texture, how much larger than that it is
+        // painted, and where the text ends on the page.
+        let painted = |h: &Harness, text: &str| {
+            let shape = h.painted.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.job.text.starts_with(text) => Some(t),
+                _ => None,
+            });
+            let t = shape.unwrap_or_else(|| panic!("{text:?} is painted"));
+            let foot = t.pos.y + t.galley.rect.bottom() - h.app.last_page_rect.top();
+            let letter = t.galley.rows[0].glyphs[0].uv_rect;
+            let larger = letter.size.y * t.galley.pixels_per_point / f32::from(letter.max[1] - letter.min[1]);
+            (letter.min, larger, foot / h.app.zoom)
+        };
+        let texts = ["It was nearly", "Set apart"];
+        let feet = texts.map(|t| painted(&h, t).2);
+        let (mut pictures, mut zooms) = (std::collections::BTreeSet::new(), 0);
+        for k in 0..120 {
+            let was = h.app.zoom;
+            h.frames(1, vec![egui::Event::Zoom(if k < 60 { 1.013 } else { 1.0 / 1.012 })], Modifiers::NONE);
+            zooms += usize::from(h.app.zoom != was);
+            for (n, text) in texts.into_iter().enumerate() {
+                let (picture, larger, foot) = painted(&h, text);
+                pictures.insert((n, picture));
+                assert!((0.93..1.08).contains(&larger), "{text:?} is set near its size: {larger} at zoom {}", h.app.zoom);
+                assert!((foot - feet[n]).abs() * h.app.zoom < 1.6, "{text:?} is where it was on the page: {foot}, not {}, at zoom {}", feet[n], h.app.zoom);
+            }
+        }
+        assert!(zooms > 100, "{zooms}");
+        assert!(pictures.len() <= 2 * 9, "{} pictures of two letters for {zooms} zooms", pictures.len());
+        // Resting, they are set at the zoom itself.
+        h.frames(15, vec![], Modifiers::NONE);
+        for text in texts {
+            assert!((painted(&h, text).1 - 1.0).abs() < 1e-3, "{text:?} is crisp");
+        }
+        // A single step is crisp at once.
+        h.frames(1, vec![egui::Event::Zoom(1.1)], Modifiers::NONE);
+        assert!((painted(&h, texts[0]).1 - 1.0).abs() < 1e-3);
     }
 
     #[test]

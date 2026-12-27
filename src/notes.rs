@@ -11,6 +11,7 @@ use egui::epaint::{Mesh, TessellationOptions, Tessellator, text::LayoutJob};
 
 use crate::App;
 use crate::layout::Mark;
+use crate::letters::lay;
 use crate::model::{NOTE_COLORS, Note};
 use crate::theme::INK;
 
@@ -65,7 +66,7 @@ fn note_job(text: &str, sc: f32) -> LayoutJob {
 }
 
 fn sheets(ctx: &egui::Context, text: &str, sc: f32) -> Sheets {
-    let galley = ctx.fonts_mut(|f| f.layout_job(note_job(text, sc)));
+    let galley = lay(ctx, sc, |sc| note_job(text, sc));
     let row_h = galley.rows.first().map_or(NOTE_FONT * sc, |r| r.rect().height()).max(1.0);
     let per = (((NOTE_SIZE - 2.0 * NOTE_PAD - NOTE_FOOTER) * sc / row_h).floor() as usize).max(1);
     let mut starts = vec![(0, 0.0)];
@@ -90,7 +91,7 @@ fn sheet_galley(ctx: &egui::Context, text: &str, s: &Sheets, k: usize, sc: f32) 
     let from = s.starts[k].0;
     let to = s.starts.get(k + 1).map_or(usize::MAX, |&(c, _)| c);
     let part: String = text.chars().skip(from).take(to - from).collect();
-    ctx.fonts_mut(|f| f.layout_job(note_job(part.trim_end_matches('\n'), sc)))
+    lay(ctx, sc, |sc| note_job(part.trim_end_matches('\n'), sc))
 }
 
 /// Where a note's post-it goes on a page drawn at `page`: its top is `y` page points down.
@@ -116,7 +117,7 @@ fn note_areas(r: Rect, sc: f32) -> (Rect, Rect) {
 pub fn sheet_counter(ctx: &egui::Context, r: Rect, sc: f32, k: usize, n: usize) -> (Arc<Galley>, Rect) {
     let (_, footer) = note_areas(r, sc);
     let label = format!("\u{2039}  {}/{}  \u{203a}", k + 1, n);
-    let g = ctx.fonts_mut(|f| f.layout_no_wrap(label, FontId::proportional(NOTE_FONT * 0.8 * sc), INK.gamma_multiply(0.55)));
+    let g = lay(ctx, sc, |sc| LayoutJob::simple(label, FontId::proportional(NOTE_FONT * 0.8 * sc), INK.gamma_multiply(0.55), f32::INFINITY));
     let at = Rect::from_min_size(pos2(footer.right() - g.size().x, footer.bottom() - g.size().y), g.size());
     (g, at)
 }
@@ -372,7 +373,7 @@ impl App {
             let next = s.starts.get(pad.sheet + 1).map_or(f32::INFINITY, |&(_, y)| y);
             let rows = Rect::from_min_size(area.min, vec2(area.width(), (next - shift).min(area.height())));
             child.set_clip_rect(rows.intersect(ui.clip_rect()));
-            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| ui.fonts_mut(|f| f.layout_job(note_job(buf.as_str(), sc)));
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| lay(ui.ctx(), sc, |sc| note_job(buf.as_str(), sc));
             let out = TextEdit::multiline(&mut self.doc.notes[k].text)
                 .interactive(can)
                 .id(Id::new(("note_text", id)))

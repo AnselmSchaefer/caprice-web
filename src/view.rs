@@ -267,6 +267,7 @@ impl App {
             self.origin.x.clamp(view.left() + keep - w, view.right() - keep),
             self.origin.y.clamp(view.top() + keep - h, view.bottom() - keep),
         );
+        crate::letters::follow(ctx, self.zoom);
         Rect::from_min_size(self.origin, vec2(w, h))
     }
 }
