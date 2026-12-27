@@ -20,6 +20,7 @@ mod images;
 mod layout;
 mod making;
 mod leave;
+mod letters;
 mod live;
 mod model;
 mod motion;
@@ -6674,6 +6675,91 @@ mod tests {
             self.type_text(text);
             self.app.doc.boxes.last().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn a_long_pinch_sets_the_letters_at_few_sizes_and_crisp_once_it_rests() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        let story = "It was nearly midnight and the Prime Minister sat alone in his office. ".repeat(4);
+        h.type_text(&story);
+        h.new_text_box("No border", "Set apart");
+        // Where the first letter's picture is in egui's texture, how much larger than that it is
+        // painted, and where the text ends on the page.
+        let painted = |h: &Harness, text: &str| {
+            let shape = h.painted.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.job.text.starts_with(text) => Some(t),
+                _ => None,
+            });
+            let t = shape.unwrap_or_else(|| panic!("{text:?} is painted"));
+            let foot = t.pos.y + t.galley.rect.bottom() - h.app.last_page_rect.top();
+            let letter = t.galley.rows[0].glyphs[0].uv_rect;
+            let larger = letter.size.y * t.galley.pixels_per_point / f32::from(letter.max[1] - letter.min[1]);
+            (letter.min, larger, foot / h.app.zoom)
+        };
+        let texts = ["It was nearly", "Set apart"];
+        let feet = texts.map(|t| painted(&h, t).2);
+        let (mut pictures, mut zooms) = (std::collections::BTreeSet::new(), 0);
+        for k in 0..120 {
+            let was = h.app.zoom;
+            h.frames(1, vec![egui::Event::Zoom(if k < 60 { 1.013 } else { 1.0 / 1.012 })], Modifiers::NONE);
+            zooms += usize::from(h.app.zoom != was);
+            for (n, text) in texts.into_iter().enumerate() {
+                let (picture, larger, foot) = painted(&h, text);
+                pictures.insert((n, picture));
+                assert!((0.93..1.08).contains(&larger), "{text:?} is set near its size: {larger} at zoom {}", h.app.zoom);
+                assert!((foot - feet[n]).abs() * h.app.zoom < 1.6, "{text:?} is where it was on the page: {foot}, not {}, at zoom {}", feet[n], h.app.zoom);
+            }
+        }
+        assert!(zooms > 100, "{zooms}");
+        assert!(pictures.len() <= 2 * 9, "{} pictures of two letters for {zooms} zooms", pictures.len());
+        // Resting, they are set at the zoom itself.
+        h.frames(15, vec![], Modifiers::NONE);
+        for text in texts {
+            assert!((painted(&h, text).1 - 1.0).abs() < 1e-3, "{text:?} is crisp");
+        }
+        // A single step is crisp at once.
+        h.frames(1, vec![egui::Event::Zoom(1.1)], Modifiers::NONE);
+        assert!((painted(&h, texts[0]).1 - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_text_box_made_taller_by_its_text_follows_its_handles_from_where_it_is_shown() {
+        let mut h = Harness::new();
+        h.frames(3, vec![], Modifiers::NONE);
+        h.new_text_box("No border", "x");
+        h.app.doc.boxes[0].text = "sdsd\nsd\nsd\nsdsdsdsd\nsdsd\nassdxas\nassd\nsdsdddd".into();
+        h.frames(2, vec![], Modifiers::NONE);
+        let made = h.app.doc.boxes[0].size.y;
+        let shown = |h: &Harness| textbox::box_rect(&h.ctx, &h.app.doc.boxes[0]);
+        let drag = |h: &mut Harness, from: egui::Pos2, by: egui::Vec2| {
+            let from = from.to_vec2();
+            h.drag(h.on_page(from), h.on_page(from + by));
+        };
+        let was = shown(&h);
+        assert!(was.height() > made + 40.0, "its text needs more than it was made: {} and {made}", was.height());
+
+        // By its side it gets wider, and no taller for good than it was made.
+        drag(&mut h, was.right_center(), egui::vec2(30.0, 0.0));
+        assert!((shown(&h).width() - was.width() - 30.0).abs() < 2.0);
+        assert_eq!(h.app.doc.boxes[0].size.y, made);
+
+        // Dragged shorter, its text refuses; the bottom then goes down with the pointer at once, not
+        // only once the height refused is made up for.
+        let was = shown(&h);
+        drag(&mut h, was.center_bottom(), egui::vec2(0.0, -50.0));
+        assert_eq!(shown(&h), was, "as tall as its text");
+        drag(&mut h, was.center_bottom(), egui::vec2(0.0, 25.0));
+        let taller = shown(&h);
+        assert!((taller.bottom() - was.bottom() - 25.0).abs() < 2.0 && taller.top() == was.top(), "{taller:?} from {was:?}");
+
+        // The top goes up with it, and down no further than the text leaves room for: the bottom stays.
+        drag(&mut h, taller.center_top(), egui::vec2(0.0, -20.0));
+        assert!((shown(&h).top() - taller.top() + 20.0).abs() < 2.0 && (shown(&h).bottom() - taller.bottom()).abs() < 0.01);
+        let from = shown(&h).center_top();
+        drag(&mut h, from, egui::vec2(0.0, 120.0));
+        assert!((shown(&h).bottom() - taller.bottom()).abs() < 0.01, "{:?} from {taller:?}", shown(&h));
+        assert!((shown(&h).height() - was.height()).abs() < 0.01, "as tall as its text");
     }
 
     #[test]

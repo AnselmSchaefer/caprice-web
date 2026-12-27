@@ -10,6 +10,7 @@ use egui::text::CCursor;
 use crate::contents::{ContentsBlock, Entry, layout_contents};
 use crate::dropcap::{Float, layout_beside, layout_with_cap};
 use crate::fonts::family_for;
+use crate::letters;
 use crate::model::{Align, Doc, IMAGE_CHAR, ListKind, MAX_LIST_INDENT, PAGE_BREAK, ParaAttrs, ParaKind, Style, is_terminator};
 use crate::theme::{INK, PAPER};
 
@@ -225,6 +226,43 @@ impl Ink {
 }
 
 impl PageLayout {
+    /// The same lines and letters at `scale`, everything as much larger or smaller.
+    fn zoomed(mut self, scale: f32) -> PageLayout {
+        let k = scale / self.scale;
+        let larger = |g: &mut Arc<egui::Galley>| *g = letters::scaled(g.clone(), k);
+        (self.scale, self.height) = (scale, self.height * k);
+        for p in &mut self.paras {
+            (p.x, p.y, p.height) = (p.x * k, p.y * k, p.height * k);
+            larger(&mut p.galley);
+            match &mut p.marker {
+                Some(Marker::Text(g, at)) => {
+                    larger(g);
+                    *at *= k;
+                }
+                Some(Marker::HollowBullet { center, radius: size } | Marker::SquareBullet { center, half: size }) => {
+                    *center = (center.to_vec2() * k).to_pos2();
+                    *size *= k;
+                }
+                Some(Marker::CheckBox { rect, .. }) => *rect = *rect * k,
+                None => {}
+            }
+            if let Some(img) = &mut p.image {
+                img.rect = img.rect * k;
+            }
+            if let Some(c) = &mut p.contents {
+                c.size *= k;
+                for (g, at) in &mut c.texts {
+                    larger(g);
+                    *at = (at.to_vec2() * k).to_pos2();
+                }
+                for (r, _) in &mut c.links {
+                    *r = *r * k;
+                }
+            }
+        }
+        self
+    }
+
     /// Everything drawn on the page, its writing area's top-left at `origin`, bottom first. The
     /// screen (`paint_layout`) and print (`print.rs`) both draw from this, so they show the same.
     pub fn ink(&self, origin: egui::Pos2) -> Vec<Ink> {
@@ -631,6 +669,13 @@ impl Doc {
 
     /// Lay out page `i`. `marks` are page-local highlights.
     pub fn layout_page(&self, ctx: &egui::Context, i: usize, scale: f32, marks: &[Mark]) -> PageLayout {
+        let set = letters::set_at(ctx, scale);
+        let layout = self.layout_page_set(ctx, i, set, marks);
+        if set == scale { layout } else { layout.zoomed(scale) }
+    }
+
+    /// `layout_page` with the letters set at `scale` itself, on the move or not (`letters.rs`).
+    fn layout_page_set(&self, ctx: &egui::Context, i: usize, scale: f32, marks: &[Mark]) -> PageLayout {
         let sp = self.spans[i];
         if let Some(part) = sp.contents {
             return self.layout_contents_page(ctx, part, scale);

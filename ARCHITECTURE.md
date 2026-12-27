@@ -80,6 +80,7 @@ cast (names, looks, sheets)  ──named_in(what is painted, or just before)─�
 | `fileio.rs` | `.caprice` format (`DocFile`), open/save/export commands, unsaved-changes detection |
 | `export.rs` | Hand-written Office Open XML for `.docx` |
 | `emblem.rs` | The emblem beside the name on the welcome page: the app icon's tile and page, a pencil drawing its loop over and over |
+| `letters.rs` | The size letters are set at while the zoom moves: the nearest of a few, enlarged to fit; crisp once it rests (R4) |
 | `leave.rs` | The question before leaving a story with changes (save or not; keep or drop): its first page, what is at stake, that a version is kept; the name suggested for a story never saved |
 | `again.rs` | In the browser: a page that lost its drawing (the GPU, taken by a phone in the background) loads again, back at the story, caret and device it had (R31) |
 | `versions.rs` | Autosaving a story with a file; versions of every story kept in the data folder; the Versions window |
@@ -230,13 +231,28 @@ rounds line heights to whole pixels and can **wrap a word differently**. So:
   over a picture as often as not, and laid out anew at each zoom its text slid against it (whole-pixel
   line heights added up line by line, and one zoom in ten wrapped a word elsewhere). The field it is
   written in shows the same galley, so its rows stay as egui expects them: one glyph a char, each row
-  reaching to the next.
+  reaching to the next. Each line is laid out once at the zoom and the whole text never (justified, a
+  line can take more): a zoom sets every letter at a new size each frame, and what it adds to egui's
+  letter texture brings nearer the frame in which that is full, doubled and uploaded whole (30 to
+  280 ms in the browser). Laid out whole as well, zooming hung once more often (2026-12-27).
+- **While the zoom is on the move, letters are set at the nearest of a few sizes and drawn a little
+  larger or smaller** (`letters.rs`): `page_rect` says each frame what the zoom is (`follow`), and
+  what sets text at the pages' scale asks `set_at` for the scale to set it at, then enlarges the lot
+  (`PageLayout::zoomed`, `letters::scaled`, `letters::lay`). Places, sizes, the caret and clicks are
+  the zoom's all along; once it has rested for 0.15 s, or after a single step, the letters are set at
+  it exactly. Set at each zoom of a pinch, they filled egui's letter texture, which is as wide as the
+  graphics card takes and doubled and uploaded whole when full: 30 to 280 ms of nothing, longer each
+  time (forty pinches made it 8192 rows tall; now 512). **Anything new that writes on a page** uses
+  `letters::lay`, or takes part in one of the others.
 - Known gap: when the story's zoomed text wraps into one line more than at page size, its paragraph
   is a line taller on screen than pagination assumed.
 - Tests: `text_fills_the_page_the_same_at_every_zoom`,
   `lines_keep_their_spacing_when_zoomed_text_wraps_differently`,
   `a_chapter_fills_the_page_the_same_at_every_zoom`, `the_contents_take_the_same_room_at_every_zoom`,
-  `a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom` and, in the app,
+  `a_text_box_s_lines_stay_where_they_are_on_the_page_at_every_zoom`,
+  `a_text_box_zoomed_lays_out_each_of_its_lines_once`,
+  `on_the_move_everything_on_a_page_is_where_it_is_at_rest_and_the_caret_with_it` and, in the app,
+  `a_long_pinch_sets_the_letters_at_few_sizes_and_crisp_once_it_rests`,
   `zooming_leaves_a_text_box_s_text_where_it_is_on_the_page`.
 
 ### R5 — A page index is not a caret position
@@ -1007,7 +1023,11 @@ pagination and R3 do not know them, and a header or footer change does not pagin
   print asks once for all pages.
 - **A text box is pinned to a char and shows on its page** (`boxes_on`): pushed onto the next
   page with its text, it goes along; moved by hand, it is pinned again to the char under its
-  top-left corner (`pin_box`). Its height grows to hold its text (`box_height`, at page size, R4).
+  top-left corner (`pin_box`). Its height grows to hold its text (`box_height`, at page size, R4),
+  so **the height shown is not always the one stored** (`TextBox::size`): a handle's drag starts from
+  the box as shown (`box_rect`), and never stores a height its text refuses. From the stored one, the
+  pointer first had to make up the difference before the box followed it. A side's handle leaves the
+  stored height alone, so a box made wider can get shorter again.
   Its text is one style; while a box is selected the toolbar's font, size, letters, colour,
   highlight and alignment format the whole box (`format_box`, `tool_style`), and Ctrl+B/I/U do too.
 - **Clicking a box writes in it; the story keeps its caret.** A selected box not being written in
@@ -1018,6 +1038,7 @@ pagination and R3 do not know them, and a header or footer change does not pagin
   (`box_menu` on both); with it on the box alone, only the thin edge around the text opened it.
 - Tests: `a_header_and_footer_from_the_insert_menu_show_each_pages_chapter_and_number_and_print`,
   `a_text_box_is_written_in_moved_and_resized_and_goes_where_its_text_goes`,
+  `a_text_box_made_taller_by_its_text_follows_its_handles_from_where_it_is_shown`,
   `a_right_click_anywhere_on_a_text_box_offers_its_menu_whether_written_in_or_not`,
   `a_text_box_being_written_in_takes_a_colour_and_a_highlight_from_the_toolbar`,
   `a_text_box_sent_to_the_back_lies_behind_the_text_and_pictures_and_comes_to_the_front_again`,
@@ -3141,6 +3162,11 @@ result sent back, a stand-in answer in `api.test.mjs` and in `cloud::stand_in` (
 
 ## 7. Decisions
 
+- **2026-12-27 — A pinch sets letters at a few sizes, not at every zoom.** Zooming hung now and then
+  while egui's letter texture grew (R4). A smaller texture would have hung for less each time but
+  filled the sooner, and thrown the whole window's letters away each time it did; keeping one size
+  through a pinch would have blurred. Steps of 15%, the same ones each time, are at most 7% off and
+  used again by the next pinch.
 - **2026-10-06 — Contents are a page setting, not text.** First built as a char in the flow
   ("a real page in the story"). With contents running over several pages, all of them shared that
   one char and every page/caret mapping needed special cases. Now `PageSetup::contents` and empty

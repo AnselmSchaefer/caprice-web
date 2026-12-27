@@ -10,7 +10,7 @@
 
 use std::f32::consts::PI;
 
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, text::LayoutJob, vec2};
 
 use crate::App;
 use crate::contents::Entry;
@@ -84,8 +84,8 @@ pub fn band_ink(ctx: &egui::Context, band: &Band, top: bool, text: &str, number:
     let accent = rgb(band.color);
     let on_colour = matches!(band.look, BandLook::Banner | BandLook::Circle);
     let color = if on_colour { Color32::WHITE } else { BAND_INK };
-    let font = FontId::new(BAND_SIZE * sc, family_for(font, band.look == BandLook::Circle, false).0);
-    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, color));
+    let family = family_for(font, band.look == BandLook::Circle, false).0;
+    let galley = crate::letters::lay(ctx, sc, |sc| LayoutJob::simple(text.to_owned(), FontId::new(BAND_SIZE * sc, family), color, f32::INFINITY));
     let (tw, th) = (galley.size().x / sc, galley.size().y / sc);
     let at = |x: f32, y: f32| pos2(x, y) * sc;
     let line = |y: f32, from: f32, to: f32| Ink::Line(vec![at(from, y), at(to, y)], HAIRLINE * sc, accent);
